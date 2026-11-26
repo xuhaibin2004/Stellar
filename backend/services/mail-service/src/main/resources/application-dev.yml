@@ -1,0 +1,33 @@
+# 邮件服务本地开发环境配置
+spring:
+  datasource:
+    # 本机 MySQL（过渡期共库 stellarloft）
+    url: ${STELLAR_DB_URL:jdbc:mysql://127.0.0.1:3306/stellarloft?useUnicode=true&characterEncoding=UTF-8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true&createDatabaseIfNotExist=true}
+    username: ${STELLAR_DB_USERNAME:root}
+    password: "${STELLAR_DB_PASSWORD:123456}"
+  data:
+    redis:
+      # 本机 Redis：限流共享计数、JWT 即时吊销、SSE 跨实例广播
+      host: ${REDIS_HOST:127.0.0.1}
+      port: ${REDIS_PORT:6379}
+      password: "${REDIS_PASSWORD:}"
+      database: ${REDIS_DATABASE:0}
+      # 超时收紧：JWT 过滤器每次请求都要查吊销状态，不能长等
+      timeout: 2s
+      connect-timeout: 2s
+  cloud:
+    nacos:
+      discovery:
+        ip: ${NACOS_IP:127.0.0.1}
+
+logging:
+  level:
+    com.stellarloft: debug
+    # 邮件与用户查询 Mapper 保持 info，封住 MyBatis 参数日志泄出收件邮箱 / 主题 / 正文的出口
+    com.stellarloft.mail.map: info
+
+stellar:
+  jwt:
+    secret: ${STELLAR_JWT_SECRET:dev-only-secret-key-0123456789abcdef0123456789abcdef}
+  internal:
+    token: ${STELLAR_INTERNAL_TOKEN:dev-internal-token-change-in-prod}

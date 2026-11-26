@@ -1,0 +1,27 @@
+# 云端环境中间件配置（175.24.132.52）；生产使用 SPRING_PROFILES_ACTIVE=cloud 并注入生产密钥。
+# dev,cloud 仅用于本地联调，密钥守卫仍按生产口径校验（JWT / Internal / TOTP 必须显式配置）。
+spring:
+  datasource:
+    url: ${STELLAR_DB_URL:jdbc:mysql://175.24.132.52:3306/stellarloft?useUnicode=true&characterEncoding=UTF-8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true&createDatabaseIfNotExist=true&connectTimeout=3000&socketTimeout=8000}
+    username: ${STELLAR_DB_USERNAME:root}
+    password: "${STELLAR_DB_PASSWORD:${MiddlewarePassword:}}"
+  data:
+    redis:
+      host: ${REDIS_HOST:175.24.132.52}
+      port: ${REDIS_PORT:6379}
+      password: "${REDIS_PASSWORD:${MiddlewarePassword:}}"
+      database: ${REDIS_DATABASE:0}
+      timeout: 2s
+      connect-timeout: 2s
+  cloud:
+    nacos:
+      discovery:
+        server-addr: ${NACOS_ADDR:175.24.132.52:8848}
+        namespace: ${NACOS_NAMESPACE:public}
+        username: ${NACOS_USERNAME:nacos}
+        password: "${NACOS_PASSWORD:${MiddlewarePassword:}}"
+
+stellar:
+  datasource:
+    budget:
+      fail-fast: true

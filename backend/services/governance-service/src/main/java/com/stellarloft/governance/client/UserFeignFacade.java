@@ -1,0 +1,122 @@
+package com.stellarloft.governance.client;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.stellarloft.common.api.ApiResponse;
+import com.stellarloft.common.api.BizException;
+import com.stellarloft.common.api.ErrorCode;
+import com.stellarloft.common.api.PageResult;
+import com.stellarloft.common.remote.RemoteErrors;
+import com.stellarloft.identity.api.AdminUserItem;
+import com.stellarloft.identity.api.UserBrief;
+import feign.FeignException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.util.Collection;
+import java.util.Map;
+
+/**
+ * {@link UserFacade} 的 Feign 实现（governance 侧）。
+ *
+ * <p>策略与 content 侧一致，但更保守：治理域的封禁 / 禁言是命令，
+ * 远端失败一律上抛，绝不返回「看起来成功了」的结果——管理员需要知道处置没生效。
+ */
+public class UserFeignFacade implements UserFacade {
+
+    private static final Logger log = LoggerFactory.getLogger(UserFeignFacade.class);
+
+    private final UserFeignApi api;
+    private final ObjectMapper objectMapper;
+
+    public UserFeignFacade(UserFeignApi api, ObjectMapper objectMapper) {
+        this.api = api;
+        this.objectMapper = objectMapper;
+    }
+
+    /**
+     * 展示用途的批量摘要：远端失败降级为空 Map，调用方需自行容忍字段缺失。
+     *
+     * <p>该方法会吞掉 identity 的瞬断 / 超时，绝不能用于权限判断；授权请使用
+     * {@link #requireActiveUser(Long)} 或 {@link #roleOf(Long)}。
+     */
+    @Override
+    public Map<Long, UserBrief> findBriefs(Collection<Long> ids) {
+        if (ids == null || ids.isEmpty()) {
+            return Map.of();
+        }
+        try {
+            return unwrap(api.findBriefs(ids));
+        } catch (RuntimeException e) {
+            log.warn("身份服务调用降级: op=findBriefs, err={}", e.toString());
+            return Map.of();
+        }
+    }
+
+    /** 授权用：实时校验 ACTIVE 状态，远端失败上抛（fail-closed） */
+    @Override
+    public UserBrief requireActiveUser(Long userId) {
+        return unwrap(call(() -> api.requireActiveUser(userId)));
+    }
+
+    @Override
+    public PageResult<AdminUserItem> adminPage(String keyword, String status, int page, int pageSize) {
+        return unwrap(call(() -> api.adminPage(keyword, status, page, pageSize)));
+    }
+
+    @Override
+    public AdminUserItem ban(Long operatorId, Long targetId, Integer days, String reason) {
+        return unwrap(call(() -> api.ban(targetId, operatorId, days, reason)));
+    }
+
+    @Override
+    public AdminUserItem unban(Long operatorId, Long targetId) {
+        return unwrap(call(() -> api.unban(targetId, operatorId)));
+    }
+
+    @Override
+    public AdminUserItem mute(Long operatorId, Long targetId, int days, String reason) {
+        return unwrap(call(() -> api.mute(targetId, operatorId, days, reason)));
+    }
+
+    @Override
+    public AdminUserItem unmute(Long operatorId, Long targetId) {
+        return unwrap(call(() -> api.unmute(targetId, operatorId)));
+    }
+
+    /** 授权用：实时查询角色，用户不存在返回 20004，远端失败上抛（fail-closed） */
+    @Override
+    public String roleOf(Long userId) {
+        return unwrap(call(() -> api.roleOf(userId)));
+    }
+
+    private <T> ApiResponse<T> call(RemoteCall<ApiResponse<T>> call) {
+        try {
+            return call.execute();
+        } catch (FeignException e) {
+            throw translate(e);
+        }
+    }
+
+    private <T> T unwrap(ApiResponse<T> response) {
+        if (response == null) {
+            throw new BizException(ErrorCode.INTERNAL_ERROR, "身份服务返回空响应");
+        }
+        if (response.code() != ErrorCode.SUCCESS.getCode()) {
+            throw new BizException(ErrorCode.of(response.code()), response.message());
+        }
+        return response.data();
+    }
+
+    private BizException translate(FeignException e) {
+        if (e.status() > 0) {
+            return RemoteErrors.toBizException(e.status(), e.contentUTF8(), objectMapper);
+        }
+        log.warn("身份服务不可用: err={}", e.getMessage());
+        return new BizException(ErrorCode.INTERNAL_ERROR, "身份服务不可用，请稍后重试");
+    }
+
+    @FunctionalInterface
+    private interface RemoteCall<T> {
+        T execute();
+    }
+}

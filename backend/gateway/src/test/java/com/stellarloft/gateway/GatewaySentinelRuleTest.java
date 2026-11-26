@@ -1,0 +1,227 @@
+package com.stellarloft.gateway;
+
+import com.alibaba.cloud.sentinel.datasource.converter.JsonConverter;
+import com.alibaba.cloud.sentinel.gateway.SentinelGatewayAutoConfiguration;
+import com.alibaba.cloud.sentinel.gateway.scg.SentinelSCGAutoConfiguration;
+import com.alibaba.csp.sentinel.adapter.gateway.common.api.ApiDefinition;
+import com.alibaba.csp.sentinel.adapter.gateway.common.api.ApiPathPredicateItem;
+import com.alibaba.csp.sentinel.adapter.gateway.common.api.GatewayApiDefinitionManager;
+import com.alibaba.csp.sentinel.adapter.gateway.common.rule.GatewayFlowRule;
+import com.alibaba.csp.sentinel.adapter.gateway.common.rule.GatewayRuleManager;
+import com.alibaba.csp.sentinel.adapter.gateway.sc.callback.BlockRequestHandler;
+import com.alibaba.csp.sentinel.slots.block.flow.FlowException;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.autoconfigure.AutoConfigurations;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.runner.ReactiveWebApplicationContextRunner;
+import org.springframework.core.env.Environment;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.codec.ServerCodecConfigurer;
+import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
+import org.springframework.mock.web.server.MockServerWebExchange;
+import org.springframework.web.reactive.function.server.HandlerStrategies;
+import org.springframework.web.reactive.function.server.ServerResponse;
+import org.springframework.web.reactive.result.view.ViewResolver;
+
+import java.util.Collection;
+import java.util.Collections;
+import java.util.List;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * Sentinel 网关限流降级响应与 Nacos 数据源规则解析测试。
+ */
+@SpringBootTest(
+        classes = com.stellarloft.StellarGatewayApplication.class,
+        properties = {
+                "spring.cloud.nacos.discovery.enabled=false",
+                "spring.cloud.nacos.config.enabled=false",
+                "spring.cloud.sentinel.enabled=false"
+        }
+)
+class GatewaySentinelRuleTest {
+
+    @Autowired
+    private Environment environment;
+
+    @Autowired
+    private BlockRequestHandler sentinelBlockRequestHandler;
+
+    @Test
+    void blockHandlerReturnsHttp429WithUnifiedJsonContract() {
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/api/posts"));
+        ServerResponse response = sentinelBlockRequestHandler
+                .handleRequest(exchange, new FlowException("stellar_public_read_api"))
+                .block();
+        assertThat(response).isNotNull();
+        assertThat(response.statusCode()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
+        assertThat(response.headers().getContentType()).isEqualTo(MediaType.APPLICATION_JSON);
+
+        ServerResponse.Context writeContext = new ServerResponse.Context() {
+            @Override
+            public List<org.springframework.http.codec.HttpMessageWriter<?>> messageWriters() {
+                return HandlerStrategies.withDefaults().messageWriters();
+            }
+
+            @Override
+            public List<ViewResolver> viewResolvers() {
+                return Collections.emptyList();
+            }
+        };
+        response.writeTo(exchange, writeContext).block();
+
+        assertThat(exchange.getResponse().getStatusCode()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
+        String body = exchange.getResponse().getBodyAsString().block();
+        assertThat(body).contains("\"code\":429")
+                .contains("\"message\":\"请求过于频繁，请稍后重试\"")
+                .contains("\"data\":null");
+    }
+
+    @Test
+    void nacosSentinelDatasourcesConfiguredForGatewayApiAndFlowRules() {
+        assertThat(environment.getProperty("spring.cloud.sentinel.eager")).isEqualTo("true");
+
+        assertThat(environment.getProperty("spring.cloud.sentinel.datasource.gw-api.nacos.data-id"))
+                .isEqualTo("stellar-gateway-gw-api-rules");
+        assertThat(environment.getProperty("spring.cloud.sentinel.datasource.gw-api.nacos.namespace"))
+                .isEqualTo("public");
+        assertThat(environment.getProperty("spring.cloud.sentinel.datasource.gw-api.nacos.group-id"))
+                .isEqualTo("DEFAULT_GROUP");
+        assertThat(environment.getProperty("spring.cloud.sentinel.datasource.gw-api.nacos.data-type"))
+                .isEqualTo("json");
+        assertThat(environment.getProperty("spring.cloud.sentinel.datasource.gw-api.nacos.rule-type"))
+                .isEqualTo("gw-api-group");
+
+        assertThat(environment.getProperty("spring.cloud.sentinel.datasource.gw-flow.nacos.data-id"))
+                .isEqualTo("stellar-gateway-gw-flow-rules");
+        assertThat(environment.getProperty("spring.cloud.sentinel.datasource.gw-flow.nacos.namespace"))
+                .isEqualTo("public");
+        assertThat(environment.getProperty("spring.cloud.sentinel.datasource.gw-flow.nacos.group-id"))
+                .isEqualTo("DEFAULT_GROUP");
+        assertThat(environment.getProperty("spring.cloud.sentinel.datasource.gw-flow.nacos.data-type"))
+                .isEqualTo("json");
+        assertThat(environment.getProperty("spring.cloud.sentinel.datasource.gw-flow.nacos.rule-type"))
+                .isEqualTo("gw-flow");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void sentinelJsonConvertersDeserializeApiGroupsAndGatewayFlowRules() {
+        new ReactiveWebApplicationContextRunner()
+                .withConfiguration(AutoConfigurations.of(
+                        SentinelGatewayAutoConfiguration.class,
+                        SentinelSCGAutoConfiguration.class
+                ))
+                .withBean(ServerCodecConfigurer.class, ServerCodecConfigurer::create)
+                .withUserConfiguration(SentinelGatewayConfig.class)
+                .run(context -> {
+                    assertThat(context).hasBean("sentinel-json-gw-api-group-converter");
+                    assertThat(context).hasBean("sentinel-json-gw-flow-converter");
+                    assertThat(context).hasBean("sentinelBlockRequestHandler");
+                    assertThat(context).hasBean("sentinelGatewayFilter");
+                    assertThat(context).hasBean("sentinelGatewayBlockExceptionHandler");
+
+                    JsonConverter<ApiDefinition> apiConverter = (JsonConverter<ApiDefinition>)
+                            context.getBean("sentinel-json-gw-api-group-converter");
+                    JsonConverter<GatewayFlowRule> flowConverter = (JsonConverter<GatewayFlowRule>)
+                            context.getBean("sentinel-json-gw-flow-converter");
+
+                    String apiJson = """
+                            [
+                              {
+                                "apiName": "stellar_public_read_api",
+                                "predicateItems": [
+                                  { "pattern": "/api/posts/**", "matchStrategy": 1 },
+                                  { "pattern": "/api/posts", "matchStrategy": 0 }
+                                ]
+                              },
+                              {
+                                "apiName": "stellar_auth_api",
+                                "predicateItems": [
+                                  { "pattern": "/api/auth/**", "matchStrategy": 1 }
+                                ]
+                              }
+                            ]
+                            """;
+                    Collection<ApiDefinition> apis = apiConverter.convert(apiJson);
+                    assertThat(apis).hasSize(2);
+                    ApiDefinition publicApi = apis.stream()
+                            .filter(a -> "stellar_public_read_api".equals(a.getApiName()))
+                            .findFirst()
+                            .orElseThrow();
+                    assertThat(publicApi.getPredicateItems())
+                            .hasSize(2)
+                            .allSatisfy(item -> assertThat(item).isInstanceOf(ApiPathPredicateItem.class));
+
+                    String flowJson = """
+                            [
+                              {
+                                "resource": "stellar_public_read_api",
+                                "resourceMode": 1,
+                                "grade": 1,
+                                "count": 30,
+                                "intervalSec": 1,
+                                "controlBehavior": 0,
+                                "burst": 0
+                              }
+                            ]
+                            """;
+                    Collection<GatewayFlowRule> flows = flowConverter.convert(flowJson);
+                    assertThat(flows).hasSize(1);
+                    GatewayFlowRule rule = flows.iterator().next();
+                    assertThat(rule.getResource()).isEqualTo("stellar_public_read_api");
+                    assertThat(rule.getResourceMode()).isEqualTo(1);
+                    assertThat(rule.getCount()).isEqualTo(30.0);
+                    assertThat(rule.getIntervalSec()).isEqualTo(1L);
+                });
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void loadsClasspathBaselineRulesWhenNacosRulesAreAbsentWithoutOverridingExistingRules() {
+        new ReactiveWebApplicationContextRunner()
+                .withConfiguration(AutoConfigurations.of(
+                        SentinelGatewayAutoConfiguration.class,
+                        SentinelSCGAutoConfiguration.class
+                ))
+                .withBean(ServerCodecConfigurer.class, ServerCodecConfigurer::create)
+                .withUserConfiguration(SentinelGatewayConfig.class)
+                .run(context -> {
+                    try {
+                        GatewayApiDefinitionManager.loadApiDefinitions(Collections.emptySet());
+                        GatewayRuleManager.loadRules(Collections.emptySet());
+
+                        SentinelGatewayConfig config = context.getBean(SentinelGatewayConfig.class);
+                        config.loadBaselineRulesIfEmpty(context);
+
+                        assertThat(GatewayApiDefinitionManager.getApiDefinitions())
+                                .extracting(ApiDefinition::getApiName)
+                                .containsExactlyInAnyOrder(
+                                        "stellar_auth_api",
+                                        "stellar_upload_api",
+                                        "stellar_sse_api",
+                                        "stellar_write_engagement_api",
+                                        "stellar_public_read_api");
+                        assertThat(GatewayRuleManager.getRules())
+                                .extracting(GatewayFlowRule::getResource)
+                                .contains("stellar_auth_api", "stellar-content-route", "stellar-identity-route");
+
+                        // 模拟 Nacos 推送覆盖：已有非空规则时，基线加载器不得覆盖
+                        GatewayFlowRule nacosOverride = new GatewayFlowRule("stellar-identity-route").setCount(999);
+                        GatewayRuleManager.loadRules(Collections.singleton(nacosOverride));
+                        config.loadBaselineRulesIfEmpty(context);
+                        assertThat(GatewayRuleManager.getRules())
+                                .hasSize(1)
+                                .first()
+                                .extracting(GatewayFlowRule::getCount)
+                                .isEqualTo(999.0);
+                    } finally {
+                        GatewayApiDefinitionManager.loadApiDefinitions(Collections.emptySet());
+                        GatewayRuleManager.loadRules(Collections.emptySet());
+                    }
+                });
+    }
+}

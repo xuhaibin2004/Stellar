@@ -1,0 +1,45 @@
+[
+  {
+    "apiName": "stellar_auth_api",
+    "predicateItems": [
+      { "pattern": "/api/auth/**", "matchStrategy": 1 }
+    ]
+  },
+  {
+    "apiName": "stellar_upload_api",
+    "predicateItems": [
+      { "pattern": "/api/uploads/**", "matchStrategy": 1 }
+    ]
+  },
+  {
+    "apiName": "stellar_sse_api",
+    "predicateItems": [
+      { "pattern": "/api/notifications/stream", "matchStrategy": 0 }
+    ]
+  },
+  {
+    "apiName": "stellar_write_engagement_api",
+    "predicateItems": [
+      { "pattern": "/api/posts/*/like", "matchStrategy": 1 },
+      { "pattern": "/api/posts/*/favorite", "matchStrategy": 1 },
+      { "pattern": "/api/answers/*/accept", "matchStrategy": 1 },
+      { "pattern": "/api/answers/*/vote", "matchStrategy": 1 },
+      { "pattern": "/api/reports", "matchStrategy": 0 },
+      { "pattern": "/api/messages", "matchStrategy": 0 },
+      { "pattern": "/api/conversations/start", "matchStrategy": 0 }
+    ]
+  },
+  {
+    "apiName": "stellar_public_read_api",
+    "predicateItems": [
+      { "pattern": "/api/posts/**", "matchStrategy": 1 },
+      { "pattern": "/api/posts", "matchStrategy": 0 },
+      { "pattern": "/api/questions/**", "matchStrategy": 1 },
+      { "pattern": "/api/questions", "matchStrategy": 0 },
+      { "pattern": "/api/recommendations/**", "matchStrategy": 1 },
+      { "pattern": "/api/search/**", "matchStrategy": 1 },
+      { "pattern": "/api/boards/**", "matchStrategy": 1 },
+      { "pattern": "/api/tags/**", "matchStrategy": 1 }
+    ]
+  }
+]

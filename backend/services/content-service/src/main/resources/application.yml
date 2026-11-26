@@ -1,0 +1,147 @@
+# 核心业务服务配置（各环境公共部分；环境差异见 application-dev.yml）
+server:
+  port: ${SERVER_PORT:8090}
+
+spring:
+  application:
+    name: stellar-content
+  profiles:
+    active: ${SPRING_PROFILES_ACTIVE:dev}
+  autoconfigure:
+    exclude:
+      - org.springframework.boot.autoconfigure.security.servlet.UserDetailsServiceAutoConfiguration
+  servlet:
+    multipart:
+      # 帖子配图上限 5MB（头像在应用层仍限 2MB；超出由全局异常处理器映射为业务码 30001）
+      max-file-size: 5MB
+      max-request-size: 10MB
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+    baseline-on-migrate: false
+  datasource:
+    hikari:
+      connection-timeout: 5000
+      max-lifetime: 1800000
+      keepalive-time: 300000
+  cloud:
+    inetutils:
+      ignored-interfaces:
+        - Mihomo
+        - utun.*
+        - tun.*
+    nacos:
+      discovery:
+        # 注册到 Nacos，供其他服务用服务名（stellar-content）做 Feign 调用
+        server-addr: ${NACOS_ADDR:127.0.0.1:8848}
+        namespace: ${NACOS_NAMESPACE:public}
+        username: ${NACOS_USERNAME:nacos}
+        password: "${NACOS_PASSWORD:}"
+    openfeign:
+      client:
+        config:
+          default:
+            connect-timeout: ${FEIGN_CONNECT_TIMEOUT:1500}
+            read-timeout: ${FEIGN_READ_TIMEOUT:3000}
+            logger-level: NONE
+
+mybatis-plus:
+  configuration:
+    map-underscore-to-camel-case: true
+  global-config:
+    banner: false
+    db-config:
+      # 雪花 ID
+      id-type: assign_id
+      # 逻辑删除：deleted 0/1
+      logic-delete-field: deleted
+      logic-delete-value: 1
+      logic-not-delete-value: 0
+
+springdoc:
+  api-docs:
+    path: /v3/api-docs
+  swagger-ui:
+    path: /swagger-ui.html
+  packages-to-scan: com.stellarloft
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+    jmx:
+      exposure:
+        include: health,metrics
+  endpoint:
+    health:
+      show-details: never
+  health:
+    db:
+      enabled: false
+
+stellar:
+  datasource:
+    budget:
+      cluster-pool-size: ${STELLAR_DB_CLUSTER_POOL_SIZE:64}
+      expected-instances: ${STELLAR_EXPECTED_INSTANCES:2}
+      reserve: ${STELLAR_DB_RESERVE_CONNECTIONS:20}
+      fail-fast: ${STELLAR_DB_BUDGET_FAIL_FAST:false}
+    rw-split:
+      # 读写双 Hikari 连接池隔离，避免写热点耗尽连接池后饿死只读查询（PERF-01）
+      enabled: ${STELLAR_RW_SPLIT_ENABLED:true}
+      read:
+        maximum-pool-size: ${STELLAR_DB_READ_MAX_POOL:12}
+        minimum-idle: 5
+        connection-timeout: 5000
+        max-lifetime: 1800000
+        keepalive-time: 300000
+      write:
+        maximum-pool-size: ${STELLAR_DB_WRITE_MAX_POOL:10}
+        minimum-idle: 5
+        connection-timeout: 5000
+        max-lifetime: 1800000
+        keepalive-time: 300000
+  redis:
+    # true 使用云 Redis（限流共享 / JWT 即时吊销 / SSE 广播）；false 全部降级为单机内存实现
+    enabled: ${STELLAR_REDIS_ENABLED:true}
+  outbox:
+    dispatch-interval-ms: ${STELLAR_OUTBOX_DISPATCH_INTERVAL_MS:2000}
+    batch-size: ${STELLAR_OUTBOX_BATCH_SIZE:50}
+    max-attempts: ${STELLAR_OUTBOX_MAX_ATTEMPTS:10}
+    retention-days: ${STELLAR_OUTBOX_RETENTION_DAYS:7}
+    inbox-retention-days: ${STELLAR_OUTBOX_INBOX_RETENTION_DAYS:30}
+    # 保留期清理的分批参数：单批行数 × 最多批数 = 单次任务删除上限（默认 10,000 行）
+    cleanup-batch-size: ${STELLAR_OUTBOX_CLEANUP_BATCH_SIZE:500}
+    cleanup-max-batches: ${STELLAR_OUTBOX_CLEANUP_MAX_BATCHES:20}
+  internal:
+    # 服务间调用令牌：调用 identity 的 /internal/** 时带在 X-Internal-Token 头里。
+    # 必须与 identity 的同一变量取值一致，留空则内部接口一律 401。
+    token: ${STELLAR_INTERNAL_TOKEN:}
+  view:
+    # true 时浏览计数走 Redis 去重 + 增量聚合（定时回刷数据库）；false 回到「每次首访写一行」的旧路径
+    buffered: ${STELLAR_VIEW_BUFFERED:true}
+    # 回刷间隔与首次延迟（毫秒）
+    flush-interval-ms: ${STELLAR_VIEW_FLUSH_INTERVAL_MS:300000}
+    flush-initial-delay-ms: ${STELLAR_VIEW_FLUSH_INITIAL_DELAY_MS:60000}
+  upload:
+    # 上传文件根目录：单实例可用相对路径；多实例必须是所有副本共享的绝对路径（NFS/EFS 等）
+    dir: ${STELLAR_UPLOAD_DIR:./uploads}
+  cors:
+    # 允许的跨域来源（生产环境走同域 Nginx，不放开 *）
+    allowed-origins: http://localhost:5173
+  moderation:
+    # 敏感词（逗号分隔，不区分大小写的子串匹配）；留空即不启用。
+    # 命中只返回固定文案，不回显命中词、不打印词本身（见 common/sensitive/SensitiveWordChecker）
+    sensitive-words: ${STELLAR_SENSITIVE_WORDS:}
+    review:
+      # 总开关：false 时所有内容直接发布（默认，保证既有行为与历史测试不变）
+      enabled: ${STELLAR_REVIEW_ENABLED:false}
+      # OFF / NEW_USER / ALL
+      mode: ${STELLAR_REVIEW_MODE:NEW_USER}
+      # NEW_USER 模式：注册天数 < 该值视为新用户
+      new-user-days: ${STELLAR_REVIEW_NEW_USER_DAYS:7}
+      # NEW_USER 模式：已发布内容数（帖+问+答）< 该值视为新用户
+      new-user-content-count: ${STELLAR_REVIEW_NEW_USER_CONTENT_COUNT:3}
+      # 豁免角色（逗号分隔，Spring 自动绑定为 List）
+      bypass-roles: ${STELLAR_REVIEW_BYPASS_ROLES:MODERATOR,ADMIN}

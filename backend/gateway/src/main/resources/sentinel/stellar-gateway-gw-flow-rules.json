@@ -1,0 +1,110 @@
+[
+  {
+    "resource": "stellar_auth_api",
+    "resourceMode": 1,
+    "grade": 1,
+    "count": 80,
+    "intervalSec": 1,
+    "controlBehavior": 0,
+    "burst": 20
+  },
+  {
+    "resource": "stellar_upload_api",
+    "resourceMode": 1,
+    "grade": 1,
+    "count": 50,
+    "intervalSec": 1,
+    "controlBehavior": 0,
+    "burst": 10
+  },
+  {
+    "resource": "stellar_sse_api",
+    "resourceMode": 1,
+    "grade": 1,
+    "count": 100,
+    "intervalSec": 1,
+    "controlBehavior": 0,
+    "burst": 20
+  },
+  {
+    "resource": "stellar_write_engagement_api",
+    "resourceMode": 1,
+    "grade": 1,
+    "count": 400,
+    "intervalSec": 1,
+    "controlBehavior": 0,
+    "burst": 100
+  },
+  {
+    "resource": "stellar_public_read_api",
+    "resourceMode": 1,
+    "grade": 1,
+    "count": 800,
+    "intervalSec": 1,
+    "controlBehavior": 0,
+    "burst": 200
+  },
+  {
+    "resource": "stellar-identity-route",
+    "resourceMode": 0,
+    "grade": 1,
+    "count": 500,
+    "intervalSec": 1,
+    "controlBehavior": 0,
+    "burst": 100
+  },
+  {
+    "resource": "stellar-identity-avatar-route",
+    "resourceMode": 0,
+    "grade": 1,
+    "count": 800,
+    "intervalSec": 1,
+    "controlBehavior": 0,
+    "burst": 200
+  },
+  {
+    "resource": "stellar-content-route",
+    "resourceMode": 0,
+    "grade": 1,
+    "count": 1000,
+    "intervalSec": 1,
+    "controlBehavior": 0,
+    "burst": 200
+  },
+  {
+    "resource": "stellar-content-favorites-route",
+    "resourceMode": 0,
+    "grade": 1,
+    "count": 300,
+    "intervalSec": 1,
+    "controlBehavior": 0,
+    "burst": 50
+  },
+  {
+    "resource": "stellar-governance-route",
+    "resourceMode": 0,
+    "grade": 1,
+    "count": 300,
+    "intervalSec": 1,
+    "controlBehavior": 0,
+    "burst": 50
+  },
+  {
+    "resource": "stellar-notification-route",
+    "resourceMode": 0,
+    "grade": 1,
+    "count": 500,
+    "intervalSec": 1,
+    "controlBehavior": 0,
+    "burst": 100
+  },
+  {
+    "resource": "stellar-mail-route",
+    "resourceMode": 0,
+    "grade": 1,
+    "count": 200,
+    "intervalSec": 1,
+    "controlBehavior": 0,
+    "burst": 40
+  }
+]

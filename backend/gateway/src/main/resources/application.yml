@@ -1,0 +1,142 @@
+server:
+  port: ${SERVER_PORT:8080}
+
+spring:
+  application:
+    name: stellar-gateway
+  profiles:
+    active: ${SPRING_PROFILES_ACTIVE:dev}
+  cloud:
+    inetutils:
+      ignored-interfaces:
+        - Mihomo
+        - utun.*
+        - tun.*
+    nacos:
+      discovery:
+        server-addr: ${NACOS_ADDR:127.0.0.1:8848}
+        namespace: ${NACOS_NAMESPACE:public}
+        username: ${NACOS_USERNAME:nacos}
+        password: "${NACOS_PASSWORD:}"
+      config:
+        server-addr: ${NACOS_ADDR:127.0.0.1:8848}
+        namespace: ${NACOS_NAMESPACE:public}
+        username: ${NACOS_USERNAME:nacos}
+        password: "${NACOS_PASSWORD:}"
+        import-check:
+          enabled: false
+    gateway:
+      server:
+        webflux:
+          discovery:
+            locator:
+              enabled: false
+          # Gateway 4.3.5：未配置时注册 RemoveXForwardedHeadersFilter，会在 NettyRoutingFilter
+          # 转发前删除全部 x-forwarded-*。这里必须保留可信代理正则，生产用 STELLAR_TRUSTED_PROXIES 覆盖。
+          trusted-proxies: '${STELLAR_TRUSTED_PROXIES:^(127\..*|10\..*|192\.168\..*|169\.254\..*|172\.(1[6-9]|2[0-9]|3[01])\..*|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\..*|::1|0:0:0:0:0:0:0:1|f[cd][0-9a-fA-F]{2}:.*|fe[89ab][0-9a-fA-F]:.*|::ffff:(127\..*|10\..*|192\.168\..*|169\.254\..*|172\.(1[6-9]|2[0-9]|3[01])\..*|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\..*))$}'
+          # 禁用内置 Forwarded 生成，避免与自研清洗重复写头。
+          forwarded:
+            enabled: false
+          # 保留 XForwardedHeadersFilter 的信任门禁，但关闭所有自动写头；
+          # 不要设置 x-forwarded.enabled=false，否则会重新注册 RemoveXForwardedHeadersFilter。
+          x-forwarded:
+            for-enabled: false
+            host-enabled: false
+            proto-enabled: false
+            port-enabled: false
+            prefix-enabled: false
+          httpclient:
+            connect-timeout: 5000
+            response-timeout: 300s
+          default-filters:
+            - DedupeResponseHeader=Access-Control-Allow-Origin Access-Control-Allow-Credentials Vary, RETAIN_UNIQUE
+          globalcors:
+            add-to-simple-url-handler-mapping: true
+            cors-configurations:
+              '[/**]':
+                allowedOriginPatterns:
+                  - "http://localhost:5173"
+                  - "http://127.0.0.1:5173"
+                allowedMethods:
+                  - GET
+                  - POST
+                  - PUT
+                  - PATCH
+                  - DELETE
+                  - OPTIONS
+                allowedHeaders:
+                  - "*"
+                allowCredentials: true
+                maxAge: 3600
+          routes:
+            # 0. 邮件服务：邮件业务 + 后台抑制名单
+            - id: stellar-mail-route
+              uri: lb://stellar-mail
+              order: 0
+              predicates:
+                - Path=/api/emails/**,/api/admin/suppressions/**
+            # 1. content 的“我的收藏”必须先于 identity 的 /api/users/**，否则会被身份服务截走
+            - id: stellar-content-favorites-route
+              uri: lb://stellar-content
+              order: 1
+              predicates:
+                - Path=/api/users/me/favorites
+            # 2. 头像静态资源：identity 写入 uploads/avatars，必须排在 content 的 /uploads/** 之前
+            - id: stellar-identity-avatar-route
+              uri: lb://stellar-identity
+              order: 2
+              predicates:
+                - Path=/uploads/avatars/**
+            # 3. 身份服务：认证、用户、账号安全、徽章、排行榜；含管理员安全子路径
+            - id: stellar-identity-route
+              uri: lb://stellar-identity
+              order: 3
+              predicates:
+                - Path=/api/auth/**,/api/users/**,/api/account/**,/api/badges/**,/api/leaderboard/**,/api/admin/users/*/security,/api/admin/users/*/security/**
+            # 4. 治理服务：公告、举报、审核与后台治理；/api/admin/users/** 在 identity 的安全子路径之后
+            - id: stellar-governance-route
+              uri: lb://stellar-governance
+              order: 4
+              predicates:
+                - Path=/api/announcements/**,/api/reports/**,/api/admin/reviews/**,/api/admin/reports/**,/api/admin/users/**,/api/admin/statistics/**,/api/admin/messages/**,/api/admin/logs/**,/api/admin/announcements/**,/api/admin/posts/**,/api/admin/questions/**,/api/admin/answers/**,/api/admin/comments/**,/api/admin/answer-comments/**,/api/admin/question-comments/**
+            # 5. 内容服务：帖子 / 问题 / 回答 / 评论 / 板块 / 标签 / 搜索 / 推荐 / 上传 / 静态资源 + 后台内容列表
+            - id: stellar-content-route
+              uri: lb://stellar-content
+              order: 5
+              predicates:
+                - Path=/api/posts/**,/api/questions/**,/api/answers/**,/api/comments/**,/api/answer-comments/**,/api/question-comments/**,/api/boards/**,/api/tags/**,/api/search/**,/api/recommendations/**,/api/uploads/**,/uploads/**,/api/admin/content/**,/api/admin/boards/**,/api/admin/tags/**
+            # 6. 通知服务：通知、私信、会话
+            - id: stellar-notification-route
+              uri: lb://stellar-notification
+              order: 6
+              predicates:
+                - Path=/api/notifications/**,/api/messages/**,/api/conversations/**
+    sentinel:
+      eager: true
+      datasource:
+        gw-api:
+          nacos:
+            server-addr: ${NACOS_ADDR:127.0.0.1:8848}
+            namespace: ${NACOS_NAMESPACE:public}
+            username: ${NACOS_USERNAME:nacos}
+            password: "${NACOS_PASSWORD:}"
+            group-id: ${SENTINEL_NACOS_GROUP:DEFAULT_GROUP}
+            data-id: stellar-gateway-gw-api-rules
+            data-type: json
+            rule-type: gw-api-group
+        gw-flow:
+          nacos:
+            server-addr: ${NACOS_ADDR:127.0.0.1:8848}
+            namespace: ${NACOS_NAMESPACE:public}
+            username: ${NACOS_USERNAME:nacos}
+            password: "${NACOS_PASSWORD:}"
+            group-id: ${SENTINEL_NACOS_GROUP:DEFAULT_GROUP}
+            data-id: stellar-gateway-gw-flow-rules
+            data-type: json
+            rule-type: gw-flow
+
+stellar:
+  gateway:
+    # 只匹配 host（端口不参与匹配）；支持精确域名与 *.example.com 子域通配。
+    # 为空表示不向下游转发 X-Forwarded-Host；生产用 STELLAR_ALLOWED_HOSTS 配置实际域名。
+    allowed-hosts: '${STELLAR_ALLOWED_HOSTS:localhost,127.0.0.1,[::1]}'

@@ -1,0 +1,186 @@
+server:
+  port: ${SERVER_PORT:8094}
+
+spring:
+  application:
+    name: stellar-identity
+  profiles:
+    active: ${SPRING_PROFILES_ACTIVE:dev}
+  autoconfigure:
+    exclude:
+      - org.springframework.boot.autoconfigure.security.servlet.UserDetailsServiceAutoConfiguration
+  servlet:
+    multipart:
+      max-file-size: 2MB
+      max-request-size: 5MB
+  flyway:
+    # 过渡期共库（stellarloft）：表结构由 content-service 统一迁移，避免多服务并发抢锁
+    enabled: false
+    locations: classpath:db/migration
+    baseline-on-migrate: false
+  datasource:
+    hikari:
+      connection-timeout: 5000
+      max-lifetime: 1800000
+      keepalive-time: 300000
+  cloud:
+    inetutils:
+      ignored-interfaces:
+        - Mihomo
+        - utun.*
+        - tun.*
+    nacos:
+      discovery:
+        server-addr: ${NACOS_ADDR:127.0.0.1:8848}
+        namespace: ${NACOS_NAMESPACE:public}
+        username: ${NACOS_USERNAME:nacos}
+        password: "${NACOS_PASSWORD:}"
+    openfeign:
+      client:
+        config:
+          default:
+            connect-timeout: ${FEIGN_CONNECT_TIMEOUT:1500}
+            read-timeout: ${FEIGN_READ_TIMEOUT:3000}
+            logger-level: NONE
+mybatis-plus:
+  configuration:
+    map-underscore-to-camel-case: true
+  global-config:
+    banner: false
+    db-config:
+      id-type: assign_id
+      logic-delete-field: deleted
+      logic-delete-value: 1
+      logic-not-delete-value: 0
+
+springdoc:
+  api-docs:
+    path: /v3/api-docs
+  swagger-ui:
+    path: /swagger-ui.html
+  packages-to-scan: com.stellarloft
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+    jmx:
+      exposure:
+        include: health,metrics
+  endpoint:
+    health:
+      show-details: never
+  health:
+    db:
+      enabled: false
+
+stellar:
+  datasource:
+    budget:
+      cluster-pool-size: ${STELLAR_DB_CLUSTER_POOL_SIZE:64}
+      expected-instances: ${STELLAR_EXPECTED_INSTANCES:2}
+      reserve: ${STELLAR_DB_RESERVE_CONNECTIONS:20}
+      fail-fast: ${STELLAR_DB_BUDGET_FAIL_FAST:false}
+    rw-split:
+      # 读写双 Hikari 连接池隔离，避免声望写入竞争饿死用户资料/鉴权读取（PERF-01）
+      enabled: ${STELLAR_RW_SPLIT_ENABLED:true}
+      read:
+        maximum-pool-size: ${STELLAR_DB_READ_MAX_POOL:10}
+        minimum-idle: 5
+        connection-timeout: 5000
+        max-lifetime: 1800000
+        keepalive-time: 300000
+      write:
+        maximum-pool-size: ${STELLAR_DB_WRITE_MAX_POOL:10}
+        minimum-idle: 5
+        connection-timeout: 5000
+        max-lifetime: 1800000
+        keepalive-time: 300000
+  redis:
+    # true 使用云 Redis（限流共享 / JWT 即时吊销 / SSE 广播）；false 全部降级为单机内存实现
+    enabled: ${STELLAR_REDIS_ENABLED:true}
+  outbox:
+    dispatch-interval-ms: ${STELLAR_OUTBOX_DISPATCH_INTERVAL_MS:2000}
+    batch-size: ${STELLAR_OUTBOX_BATCH_SIZE:50}
+    max-attempts: ${STELLAR_OUTBOX_MAX_ATTEMPTS:10}
+    retention-days: ${STELLAR_OUTBOX_RETENTION_DAYS:7}
+    inbox-retention-days: ${STELLAR_OUTBOX_INBOX_RETENTION_DAYS:30}
+    # 保留期清理的分批参数：单批行数 × 最多批数 = 单次任务删除上限（默认 10,000 行）
+    cleanup-batch-size: ${STELLAR_OUTBOX_CLEANUP_BATCH_SIZE:500}
+    cleanup-max-batches: ${STELLAR_OUTBOX_CLEANUP_MAX_BATCHES:20}
+  upload:
+    # 上传文件根目录：单实例可用相对路径；多实例必须是所有副本共享的绝对路径（NFS/EFS 等）
+    dir: ${STELLAR_UPLOAD_DIR:./uploads}
+  jwt:
+    access-token-expire-minutes: 30
+    refresh-token-expire-days: 14
+    two-factor-challenge-minutes: ${STELLAR_2FA_CHALLENGE_MINUTES:5}
+  security:
+    # TOTP 种子加密密钥：留空时由 JWT secret 派生（历史行为）。
+    # 非 dev 环境必须独立配置 STELLAR_TOTP_KEY，否则启动失败——否则轮换 JWT secret 会让全站 2FA 种子不可解密。
+    totp-key: ${STELLAR_TOTP_KEY:}
+  cors:
+    allowed-origins: http://localhost:5173
+  internal:
+    token: ${STELLAR_INTERNAL_TOKEN:}
+  mail:
+    base-url: ${STELLAR_MAIL_BASE_URL:http://localhost:5173}
+  token-cleanup:
+    # t_user_token 清理：删除「过期超过 N 天」与「吊销超过 N 天」的行
+    retention-days: ${STELLAR_TOKEN_CLEANUP_RETENTION_DAYS:7}
+    cron: ${STELLAR_TOKEN_CLEANUP_CRON:0 20 3 * * *}
+    batch-size: ${STELLAR_TOKEN_CLEANUP_BATCH_SIZE:500}
+    max-batches: ${STELLAR_TOKEN_CLEANUP_MAX_BATCHES:20}
+    lock-ttl: ${STELLAR_TOKEN_CLEANUP_LOCK_TTL:PT5M}
+  punishment-expiry:
+    # 到期自动解封 / 解禁（UserPunishmentExpiryJob）。false 时只剩「请求触发的惰性解除」
+    enabled: ${STELLAR_PUNISHMENT_EXPIRY_ENABLED:true}
+    # 扫描间隔：由 @Scheduled 直接读取本键（不在属性类里另存一份，避免双份真相）
+    fixed-delay-ms: ${STELLAR_PUNISHMENT_EXPIRY_INTERVAL_MS:60000}
+    batch-size: ${STELLAR_PUNISHMENT_EXPIRY_BATCH_SIZE:500}
+    max-batches: ${STELLAR_PUNISHMENT_EXPIRY_MAX_BATCHES:20}
+    # 多实例租约 TTL，必须明显大于单次任务耗时
+    lock-ttl: ${STELLAR_PUNISHMENT_EXPIRY_LOCK_TTL:PT2M}
+    # 是否写治理审计（USER_AUTO_UNBAN / USER_AUTO_UNMUTE）
+    audit-enabled: ${STELLAR_PUNISHMENT_EXPIRY_AUDIT_ENABLED:true}
+    # 是否发站内通知
+    notify-enabled: ${STELLAR_PUNISHMENT_EXPIRY_NOTIFY_ENABLED:true}
+    # 解封时是否额外发账号安全邮件（封禁期间无法登录看站内信）
+    unban-email-enabled: ${STELLAR_PUNISHMENT_EXPIRY_UNBAN_EMAIL_ENABLED:true}
+    # 系统操作人虚拟 ID：t_moderation_log.operator_id 为 NOT NULL 且无外键，用 0 表示「系统自动」
+    system-operator-id: ${STELLAR_PUNISHMENT_EXPIRY_SYSTEM_OPERATOR_ID:0}
+  audit:
+    # 登录审计保留天数（t_login_audit 只增不查，到期整段删除）
+    login-retention-days: ${STELLAR_LOGIN_AUDIT_RETENTION_DAYS:30}
+  account:
+    # 导出 ZIP 的临时目录（产物落 MySQL 归档，本目录只需本实例可写）
+    export-dir: ${STELLAR_EXPORT_DIR:./data/exports}
+    retention-days: ${STELLAR_EXPORT_RETENTION_DAYS:7}
+    # 单包上限；超出即 FAILED，避免 BLOB/内存无界增长（MySQL max_allowed_packet 需 >= 2 倍）
+    max-bytes: ${STELLAR_EXPORT_MAX_BYTES:33554432}
+  registration:
+    # 手机号注册暂时关闭：提交非空 phone 直接 400；置 true 恢复旧行为
+    phone-enabled: ${STELLAR_REGISTRATION_PHONE_ENABLED:false}
+    # 邮箱注册必须通过 6 位验证码；置 false 整体回滚为「不验证邮箱即可注册」
+    email-code-required: ${STELLAR_REGISTRATION_EMAIL_CODE_REQUIRED:true}
+    code-ttl: ${STELLAR_REGISTRATION_CODE_TTL:PT10M}
+    resend-cooldown: ${STELLAR_REGISTRATION_RESEND_COOLDOWN:PT60S}
+    max-verify-attempts: ${STELLAR_REGISTRATION_MAX_VERIFY_ATTEMPTS:5}
+    max-codes-per-email: ${STELLAR_REGISTRATION_MAX_CODES_PER_EMAIL:5}
+    max-codes-per-ip: ${STELLAR_REGISTRATION_MAX_CODES_PER_IP:20}
+  oauth:
+    github:
+      # 默认关闭；启用后须通过环境变量提供 client-id / client-secret / redirect-uri
+      enabled: ${STELLAR_OAUTH_GITHUB_ENABLED:false}
+      client-id: ${STELLAR_OAUTH_GITHUB_CLIENT_ID:}
+      client-secret: ${STELLAR_OAUTH_GITHUB_CLIENT_SECRET:}
+      redirect-uri: ${STELLAR_OAUTH_GITHUB_REDIRECT_URI:http://localhost:5173/oauth/github/callback}
+      bind-redirect-uri: ${STELLAR_OAUTH_GITHUB_BIND_REDIRECT_URI:}
+      authorize-uri: ${STELLAR_OAUTH_GITHUB_AUTHORIZE_URI:https://github.com/login/oauth/authorize}
+      token-uri: ${STELLAR_OAUTH_GITHUB_TOKEN_URI:https://github.com/login/oauth/access_token}
+      api-base-uri: ${STELLAR_OAUTH_GITHUB_API_BASE_URI:https://api.github.com}
+      scope: ${STELLAR_OAUTH_GITHUB_SCOPE:read:user user:email}
+      state-ttl-minutes: ${STELLAR_OAUTH_GITHUB_STATE_TTL_MINUTES:5}
+      connect-timeout: ${STELLAR_OAUTH_GITHUB_CONNECT_TIMEOUT:5s}
+      read-timeout: ${STELLAR_OAUTH_GITHUB_READ_TIMEOUT:10s}

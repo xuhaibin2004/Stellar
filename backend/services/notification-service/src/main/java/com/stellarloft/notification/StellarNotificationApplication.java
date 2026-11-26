@@ -1,0 +1,17 @@
+package com.stellarloft.notification;
+
+import org.springframework.boot.SpringApplication;
+import org.springframework.boot.autoconfigure.SpringBootApplication;
+
+/**
+ * 繁星阁 StellarLoft 站内通知与私信服务启动类（端口 8092）。
+ *
+ * <p>过渡期 5 个服务共用 {@code stellarloft} 库，本服务关闭 Flyway，由 content-service 统一迁移。
+ */
+@SpringBootApplication(scanBasePackages = {"com.stellarloft.notification", "com.stellarloft.common"})
+public class StellarNotificationApplication {
+
+    public static void main(String[] args) {
+        SpringApplication.run(StellarNotificationApplication.class, args);
+    }
+}

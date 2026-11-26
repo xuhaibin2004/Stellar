@@ -1,0 +1,29 @@
+# 云端环境中间件配置（175.24.132.52）；生产使用 SPRING_PROFILES_ACTIVE=cloud 并注入生产密钥。
+# dev,cloud 仅用于本地联调，密钥守卫仍按生产口径校验（JWT / Internal / TOTP 必须显式配置）。
+spring:
+  cloud:
+    nacos:
+      discovery:
+        server-addr: ${NACOS_ADDR:175.24.132.52:8848}
+        namespace: ${NACOS_NAMESPACE:public}
+        username: ${NACOS_USERNAME:nacos}
+        password: "${NACOS_PASSWORD:${MiddlewarePassword:}}"
+      config:
+        server-addr: ${NACOS_ADDR:175.24.132.52:8848}
+        namespace: ${NACOS_NAMESPACE:public}
+        username: ${NACOS_USERNAME:nacos}
+        password: "${NACOS_PASSWORD:${MiddlewarePassword:}}"
+    sentinel:
+      datasource:
+        gw-api:
+          nacos:
+            server-addr: ${NACOS_ADDR:175.24.132.52:8848}
+            namespace: ${NACOS_NAMESPACE:public}
+            username: ${NACOS_USERNAME:nacos}
+            password: "${NACOS_PASSWORD:${MiddlewarePassword:}}"
+        gw-flow:
+          nacos:
+            server-addr: ${NACOS_ADDR:175.24.132.52:8848}
+            namespace: ${NACOS_NAMESPACE:public}
+            username: ${NACOS_USERNAME:nacos}
+            password: "${NACOS_PASSWORD:${MiddlewarePassword:}}"

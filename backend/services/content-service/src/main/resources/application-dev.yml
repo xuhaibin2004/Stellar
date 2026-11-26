@@ -1,0 +1,38 @@
+# 本地开发环境配置（本机中间件 + 过渡期共库 stellarloft）
+spring:
+  datasource:
+    # 本机 MySQL 共库 stellarloft；content-service 启动时负责 Flyway 迁移
+    # 生产环境请通过环境变量 STELLAR_DB_URL / STELLAR_DB_USERNAME / STELLAR_DB_PASSWORD 覆盖
+    url: ${STELLAR_DB_URL:jdbc:mysql://127.0.0.1:3306/stellarloft?useUnicode=true&characterEncoding=UTF-8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true&createDatabaseIfNotExist=true}
+    username: ${STELLAR_DB_USERNAME:root}
+    password: "${STELLAR_DB_PASSWORD:123456}"
+  data:
+    redis:
+      # 本机 Redis：限流共享计数、JWT 即时吊销、SSE 跨实例广播
+      host: ${REDIS_HOST:127.0.0.1}
+      port: ${REDIS_PORT:6379}
+      password: "${REDIS_PASSWORD:}"
+      database: ${REDIS_DATABASE:0}
+      # 超时收紧：JWT 过滤器每次请求都要查吊销状态，不能长等
+      timeout: 2s
+      connect-timeout: 2s
+  cloud:
+    nacos:
+      discovery:
+        ip: ${NACOS_IP:127.0.0.1}
+
+logging:
+  level:
+    com.stellarloft: debug
+    # content 的 mapper 保持 info：dev 的 MyBatis DEBUG 会打印 SQL 参数，
+    # 其中包含正文摘要、标签、作者等用户内容；应用层日志只记 ID / 数量 / 状态
+    com.stellarloft.content.map: info
+
+stellar:
+  jwt:
+    # 仅本地开发使用的默认 secret（66 字节，满足 ≥32 字节校验）。
+    # 生产环境必须通过环境变量 STELLAR_JWT_SECRET 提供独立 secret，启动时会校验长度。
+    secret: ${STELLAR_JWT_SECRET:dev-only-secret-key-0123456789abcdef0123456789abcdef}
+  internal:
+    # 服务间 /internal/** 共享令牌，必须与各服务保持一致
+    token: ${STELLAR_INTERNAL_TOKEN:dev-internal-token-change-in-prod}

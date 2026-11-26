@@ -1,0 +1,12 @@
+spring:
+  cloud:
+    nacos:
+      discovery:
+        # 本地联调固定回环注册，避免 TUN 虚拟网卡地址误注册
+        ip: ${NACOS_IP:127.0.0.1}
+
+logging:
+  level:
+    com.stellarloft: info
+    org.springframework.cloud.gateway: info
+    com.alibaba.csp.sentinel: info

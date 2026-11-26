@@ -1,0 +1,16 @@
+# Java / Maven
+target/
+*.class
+*.jar
+!.mvn/wrapper/maven-wrapper.jar
+
+# IDE
+.idea/
+*.iml
+.vscode/
+
+# OS / 运行产物
+.DS_Store
+Thumbs.db
+logs/
+*.log

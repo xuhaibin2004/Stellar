@@ -1,0 +1,128 @@
+# 邮件服务全局配置（各环境公共部分；环境差异见 application-dev.yml / application-cloud.yml）
+server:
+  port: ${SERVER_PORT:8091}
+
+spring:
+  application:
+    name: stellar-mail
+  profiles:
+    active: ${SPRING_PROFILES_ACTIVE:dev}
+  autoconfigure:
+    exclude:
+      - org.springframework.boot.autoconfigure.security.servlet.UserDetailsServiceAutoConfiguration
+  flyway:
+    # 过渡期共库（stellarloft）：仅 content-service 执行表结构迁移，避免多服务并发抢锁
+    enabled: false
+  datasource:
+    hikari:
+      maximum-pool-size: 6
+      minimum-idle: 2
+      connection-timeout: 5000
+      max-lifetime: 1800000
+      keepalive-time: 300000
+  cloud:
+    inetutils:
+      ignored-interfaces:
+        - Mihomo
+        - utun.*
+        - tun.*
+    nacos:
+      discovery:
+        server-addr: ${NACOS_ADDR:127.0.0.1:8848}
+        namespace: ${NACOS_NAMESPACE:public}
+        username: ${NACOS_USERNAME:nacos}
+        password: "${NACOS_PASSWORD:}"
+  # 邮件服务器：只有 SMTP 模式需要；FILE 模式（默认）全部留空也能启动。
+  # 密码只从环境变量读，禁止把真实密码写进本文件 / 文档 / 脚本。
+  mail:
+    host: ${STELLAR_MAIL_HOST:}
+    port: ${STELLAR_MAIL_PORT:587}
+    username: ${STELLAR_MAIL_USERNAME:}
+    password: ${STELLAR_MAIL_PASSWORD:}
+    default-encoding: UTF-8
+    properties:
+      mail.smtp.auth: true
+      mail.smtp.starttls.enable: true
+      mail.smtp.starttls.required: true
+      mail.smtp.connectiontimeout: 5000
+      mail.smtp.timeout: 5000
+      mail.smtp.writetimeout: 5000
+  task:
+    scheduling:
+      pool:
+        size: 2
+
+mybatis-plus:
+  configuration:
+    map-underscore-to-camel-case: true
+  global-config:
+    banner: false
+    db-config:
+      id-type: assign_id
+      logic-delete-field: deleted
+      logic-delete-value: 1
+      logic-not-delete-value: 0
+
+springdoc:
+  api-docs:
+    path: /v3/api-docs
+  swagger-ui:
+    path: /swagger-ui.html
+  packages-to-scan: com.stellarloft.mail.controller
+  paths-to-exclude:
+    - /internal/**
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+    jmx:
+      exposure:
+        include: health,metrics
+  endpoint:
+    health:
+      show-details: never
+
+stellar:
+  datasource:
+    budget:
+      cluster-pool-size: ${STELLAR_DB_CLUSTER_POOL_SIZE:64}
+      expected-instances: ${STELLAR_EXPECTED_INSTANCES:2}
+      reserve: ${STELLAR_DB_RESERVE_CONNECTIONS:20}
+      fail-fast: ${STELLAR_DB_BUDGET_FAIL_FAST:false}
+  redis:
+    # true 使用共享 Redis（限流共享 / JWT 即时吊销 / SSE 广播）；false 全部降级为单机内存实现
+    enabled: ${STELLAR_REDIS_ENABLED:true}
+  jwt:
+    access-token-expire-minutes: 30
+    refresh-token-expire-days: 14
+    two-factor-challenge-minutes: ${STELLAR_2FA_CHALLENGE_MINUTES:5}
+  cors:
+    allowed-origins: http://localhost:5173
+  internal:
+    # 非 dev 环境必须通过 STELLAR_INTERNAL_TOKEN 提供非空密钥（启动时 fail-fast 校验）
+    token: ${STELLAR_INTERNAL_TOKEN:}
+  mail:
+    transport: ${STELLAR_MAIL_TRANSPORT:FILE}
+    from: ${STELLAR_MAIL_FROM:noreply@stellarloft.local}
+    base-url: ${STELLAR_MAIL_BASE_URL:http://localhost:5173}
+    # RFC 8058 一键退订端点公开入口：经 API 网关（8080）转发至 stellar-mail
+    api-base-url: ${STELLAR_MAIL_API_BASE_URL:http://localhost:8080}
+    outbox-dir: ${STELLAR_MAIL_OUTBOX_DIR:./mail-outbox}
+    dispatch-interval-ms: ${STELLAR_MAIL_DISPATCH_INTERVAL_MS:30000}
+    batch-size: ${STELLAR_MAIL_BATCH_SIZE:50}
+    max-attempts: ${STELLAR_MAIL_MAX_ATTEMPTS:5}
+    lease-ms: ${STELLAR_MAIL_LEASE_MS:120000}
+    lease-renew-interval-ms: ${STELLAR_MAIL_LEASE_RENEW_INTERVAL_MS:30000}
+    zone-id: ${STELLAR_MAIL_ZONE_ID:Asia/Shanghai}
+    smtp:
+      pool-size: ${STELLAR_MAIL_SMTP_POOL_SIZE:4}
+      checkout-timeout-ms: ${STELLAR_MAIL_SMTP_CHECKOUT_TIMEOUT_MS:5000}
+      connection-timeout-ms: ${STELLAR_MAIL_SMTP_CONNECTION_TIMEOUT_MS:5000}
+      read-timeout-ms: ${STELLAR_MAIL_SMTP_READ_TIMEOUT_MS:5000}
+      write-timeout-ms: ${STELLAR_MAIL_SMTP_WRITE_TIMEOUT_MS:5000}
+      max-connection-age-ms: ${STELLAR_MAIL_SMTP_MAX_CONNECTION_AGE_MS:300000}
+    hourly-limit: ${STELLAR_MAIL_HOURLY_LIMIT:10}
+    retention-days: ${STELLAR_MAIL_RETENTION_DAYS:30}
+    unsubscribe-token-days: ${STELLAR_MAIL_UNSUBSCRIBE_TOKEN_DAYS:90}
