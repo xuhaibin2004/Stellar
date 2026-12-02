@@ -17,4 +17,12 @@ public interface SsePushPublisher {
      * @param jsonPayload 已序列化的 JSON 字符串
      */
     void publish(Long recipientId, String event, String jsonPayload);
+
+    /**
+     * 全站广播：投递给全部实例的全部在线连接，recipientId 为空、broadcast=true。
+     *
+     * @param event       SSE 事件名（announcement_popup …）
+     * @param jsonPayload 已序列化的 JSON 字符串
+     */
+    void publishBroadcast(String event, String jsonPayload);
 }

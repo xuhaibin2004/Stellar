@@ -52,4 +52,159 @@ class ModerationActionTest {
         assertThat(SystemOperator.isSystem(null)).isFalse();
         assertThat(SystemOperator.DISPLAY_NAME).isNotBlank();
     }
+
+    @Test
+    void logExportActionBelongsToLogCategory() {
+        assertThat(ModerationAction.LOG_ACTIONS).containsExactly(ModerationAction.ADMIN_LOG_EXPORT);
+        assertThat(ModerationAction.isValid(ModerationAction.ADMIN_LOG_EXPORT)).isTrue();
+        assertThat(ModerationAction.isValidFilter(ModerationAction.ADMIN_LOG_EXPORT)).isTrue();
+        assertThat(ModerationAction.isValidFilter("LOG")).isTrue();
+        assertThat(ModerationAction.resolveFilter("LOG"))
+                .containsExactly(ModerationAction.ADMIN_LOG_EXPORT);
+        // 精确动作名筛选不连带其它类别
+        assertThat(ModerationAction.resolveFilter(ModerationAction.ADMIN_LOG_EXPORT))
+                .containsExactly(ModerationAction.ADMIN_LOG_EXPORT);
+        // 前缀推断对 ADMIN_LOG_EXPORT 会误得 ADMIN；实际落库显式写 target_type=LOG（target_id=0），展示推断必须对齐
+        assertThat(ModerationAction.targetTypeOf(ModerationAction.ADMIN_LOG_EXPORT))
+                .isEqualTo(ModerationTargetType.LOG);
+    }
+
+    @Test
+    void roleDisableAndReputationActionsBelongToUserCategory() {
+        for (String action : List.of(ModerationAction.USER_ROLE_CHANGE, ModerationAction.USER_DISABLE,
+                ModerationAction.USER_ENABLE, ModerationAction.USER_REPUTATION_ADJUST)) {
+            assertThat(ModerationAction.USER_ACTIONS).as(action).contains(action);
+            assertThat(ModerationAction.isValid(action)).as(action).isTrue();
+            assertThat(ModerationAction.isValidFilter(action)).as(action).isTrue();
+            assertThat(ModerationAction.resolveFilter(action)).as(action).containsExactly(action);
+            assertThat(ModerationAction.resolveFilter("USER")).as(action).contains(action);
+            assertThat(action.length()).as(action).isLessThanOrEqualTo(32);
+        }
+    }
+
+    @Test
+    void badgeActionsFormTheirOwnCategory() {
+        assertThat(ModerationAction.BADGE_ACTIONS).containsExactly(
+                ModerationAction.BADGE_CREATE, ModerationAction.BADGE_UPDATE, ModerationAction.BADGE_DELETE,
+                ModerationAction.BADGE_GRANT, ModerationAction.BADGE_REVOKE);
+        // CRUD 以徽章定义为目标；手颁 / 回收以用户为目标（落库时显式写 target_type，前缀推断仅辅助展示）
+        assertThat(ModerationAction.targetTypeOf(ModerationAction.BADGE_CREATE))
+                .isEqualTo(ModerationTargetType.BADGE);
+        assertThat(ModerationAction.targetTypeOf(ModerationAction.BADGE_GRANT))
+                .isEqualTo(ModerationTargetType.USER);
+        for (String action : ModerationAction.BADGE_ACTIONS) {
+            assertThat(ModerationAction.isValid(action)).as(action).isTrue();
+            assertThat(ModerationAction.isValidFilter(action)).as(action).isTrue();
+            assertThat(ModerationAction.resolveFilter(action)).as(action).containsExactly(action);
+            assertThat(action.length()).as(action).isLessThanOrEqualTo(32);
+        }
+        assertThat(ModerationAction.isValidFilter("BADGE")).isTrue();
+        assertThat(ModerationAction.resolveFilter("BADGE")).containsExactlyInAnyOrder(
+                ModerationAction.BADGE_CREATE, ModerationAction.BADGE_UPDATE, ModerationAction.BADGE_DELETE,
+                ModerationAction.BADGE_GRANT, ModerationAction.BADGE_REVOKE);
+    }
+
+    @Test
+    void reportAutoConvergeJoinsTheReportCategory() {
+        // 按类别筛举报日志时若漏掉自动收敛动作，联动收敛的历史会在后台凭空消失（文档点名的联动点）
+        assertThat(ModerationAction.isValid(ModerationAction.REPORT_AUTO_CONVERGE)).isTrue();
+        assertThat(ModerationAction.isValidFilter(ModerationAction.REPORT_AUTO_CONVERGE)).isTrue();
+        assertThat(ModerationAction.isValidFilter("REPORT")).isTrue();
+        assertThat(ModerationAction.resolveFilter("REPORT")).containsExactly(
+                ModerationAction.REPORT_RESOLVE, ModerationAction.REPORT_AUTO_CONVERGE);
+        assertThat(ModerationAction.resolveFilter(ModerationAction.REPORT_AUTO_CONVERGE))
+                .containsExactly(ModerationAction.REPORT_AUTO_CONVERGE);
+        // 精确动作名筛选不得连带主工单动作
+        assertThat(ModerationAction.resolveFilter(ModerationAction.REPORT_AUTO_CONVERGE))
+                .doesNotContain(ModerationAction.REPORT_RESOLVE);
+        assertThat(ModerationAction.REPORT_AUTO_CONVERGE.length()).isLessThanOrEqualTo(32);
+        // 前缀推断归 REPORT 类（审计行落库时以内容目标类型显式写入，前缀推断仅辅助展示）
+        assertThat(ModerationAction.targetTypeOf(ModerationAction.REPORT_AUTO_CONVERGE))
+                .isEqualTo("REPORT");
+    }
+
+    @Test
+    void announcementScheduleActionsJoinTheAnnouncementCategory() {
+        // 公告定时发布轮次：排期 / 撤销 / 到点自动发布必须进入公告类别，
+        // 否则按「公告类」筛治理日志时定时发布的审计痕迹会凭空消失
+        for (String action : List.of(ModerationAction.ANNOUNCEMENT_SCHEDULE,
+                ModerationAction.ANNOUNCEMENT_SCHEDULE_CANCEL, ModerationAction.ANNOUNCEMENT_AUTO_PUBLISH)) {
+            assertThat(ModerationAction.ANNOUNCEMENT_ACTIONS).as(action).contains(action);
+            assertThat(ModerationAction.isValid(action)).as(action).isTrue();
+            assertThat(ModerationAction.isValidFilter(action)).as(action).isTrue();
+            assertThat(ModerationAction.resolveFilter(action)).as(action).containsExactly(action);
+            assertThat(ModerationAction.resolveFilter("ANNOUNCEMENT")).as(action).contains(action);
+            assertThat(ModerationAction.targetTypeOf(action)).as(action).isEqualTo("ANNOUNCEMENT");
+            assertThat(action.length()).as(action).isLessThanOrEqualTo(32);
+        }
+    }
+
+    @Test
+    void tagGovernanceActionsJoinTheTaxonomyCategory() {
+        // 标签治理轮次：新建 / 启停 / 别名增删必须进入分类学类别，
+        // 否则按「分类学」筛治理日志时这些审计痕迹会凭空消失
+        List<String> tagGovernance = List.of(ModerationAction.TAG_CREATE, ModerationAction.TAG_ACTIVATE,
+                ModerationAction.TAG_DEACTIVATE, ModerationAction.TAG_ALIAS_ADD,
+                ModerationAction.TAG_ALIAS_REMOVE);
+        assertThat(ModerationAction.TAXONOMY_ACTIONS).containsAll(tagGovernance);
+        for (String action : tagGovernance) {
+            assertThat(ModerationAction.isValid(action)).as(action).isTrue();
+            assertThat(ModerationAction.isValidFilter(action)).as(action).isTrue();
+            assertThat(ModerationAction.resolveFilter(action)).as(action).containsExactly(action);
+            assertThat(ModerationAction.resolveFilter("TAXONOMY")).as(action).contains(action);
+            // 前缀推断即可得 TAG，不需要 targetTypeOf 的例外分支
+            assertThat(ModerationAction.targetTypeOf(action)).as(action).isEqualTo(ModerationTargetType.TAG);
+            assertThat(action.length()).as(action).isLessThanOrEqualTo(32);
+        }
+        // 精确动作名筛选不得连带同类其它动作
+        assertThat(ModerationAction.resolveFilter(ModerationAction.TAG_CREATE))
+                .doesNotContain(ModerationAction.TAG_RENAME, ModerationAction.TAG_MERGE);
+    }
+
+    @Test
+    void sensitiveWordActionsFormTheirOwnCategory() {
+        // 动态敏感词词库轮次：7 个动作必须进入独立类别，否则按「敏感词词库」筛治理日志时查不到任何记录
+        List<String> actions = List.of(ModerationAction.SENSITIVE_WORD_CREATE,
+                ModerationAction.SENSITIVE_WORD_UPDATE, ModerationAction.SENSITIVE_WORD_ACTIVATE,
+                ModerationAction.SENSITIVE_WORD_DEACTIVATE, ModerationAction.SENSITIVE_WORD_DELETE,
+                ModerationAction.SENSITIVE_WORD_BATCH_IMPORT, ModerationAction.SENSITIVE_WORD_RELOAD);
+        assertThat(ModerationAction.SENSITIVE_WORD_ACTIONS).containsExactlyElementsOf(actions);
+
+        for (String action : actions) {
+            assertThat(action.length()).as(action).isLessThanOrEqualTo(32);
+            assertThat(ModerationAction.isValid(action)).as(action).isTrue();
+            assertThat(ModerationAction.isValidFilter(action)).as(action).isTrue();
+            assertThat(ModerationAction.resolveFilter(action)).as(action).containsExactly(action);
+            assertThat(ModerationAction.resolveFilter("SENSITIVE_WORD")).as(action).contains(action);
+            assertThat(ModerationAction.targetTypeOf(action)).as(action)
+                    .isEqualTo(ModerationTargetType.SENSITIVE_WORD);
+        }
+
+        assertThat(ModerationAction.isValidFilter("SENSITIVE_WORD")).isTrue();
+        // 精确动作名不连带同类其它动作
+        assertThat(ModerationAction.resolveFilter(ModerationAction.SENSITIVE_WORD_CREATE))
+                .doesNotContain(ModerationAction.SENSITIVE_WORD_UPDATE, ModerationAction.SENSITIVE_WORD_DELETE);
+        // 类别之间不串扰
+        assertThat(ModerationAction.resolveFilter("SENSITIVE_WORD"))
+                .doesNotContain(ModerationAction.TAG_CREATE, ModerationAction.BADGE_CREATE);
+    }
+
+    @Test
+    void naiveFirstUnderscorePrefixWouldBreakSensitiveWordTargetType() {
+        // 这条用例记录的是「为什么 targetTypeOf 必须有 SENSITIVE_WORD_ 特判」：
+        // 目标类型自带下划线，按首个下划线切会得到 SENSITIVE —— 9 字符，塞得进 VARCHAR(16)，
+        // 落库不会报错；但它不在 ModerationTargetType.ALL 里，后台按 targetType 筛选会直接 400。
+        String naive = ModerationAction.SENSITIVE_WORD_CREATE.substring(
+                0, ModerationAction.SENSITIVE_WORD_CREATE.indexOf('_'));
+        assertThat(naive).isEqualTo("SENSITIVE");
+        assertThat(naive.length()).isLessThanOrEqualTo(16);
+        assertThat(ModerationTargetType.isValid(naive)).isFalse();
+
+        // 真正的推断必须落在合法值上
+        assertThat(ModerationAction.targetTypeOf(ModerationAction.SENSITIVE_WORD_CREATE))
+                .isNotEqualTo(naive)
+                .isEqualTo(ModerationTargetType.SENSITIVE_WORD);
+        assertThat(ModerationTargetType.isValid(
+                ModerationAction.targetTypeOf(ModerationAction.SENSITIVE_WORD_CREATE))).isTrue();
+    }
 }

@@ -13,7 +13,7 @@ backend/
 │   ├── pom.xml                   # 平台公共层聚合
 │   ├── common-core/              # 核心工具、常量（变更频率：极低，零框架依赖）
 │   ├── common-api/               # 跨服务契约：统一返回、DTO / SPI（变更频率：中，零框架依赖）
-│   ├── common-web/               # Web 配置、全局异常、统一返回装配、敏感词装配、Redis 限流支撑（变更频率：低）
+│   ├── common-web/               # Web 配置、全局异常、统一返回装配、敏感词装配与热更新同步、Redis 限流支撑（变更频率：低）
 │   └── common-security/          # JWT / 认证过滤器 / 令牌吊销 / 401·403 响应（变更频率：低）
 ├── services/
 │   ├── pom.xml                   # 业务服务聚合
@@ -50,7 +50,7 @@ Controller 不直接 import Mapper、`*ServiceImpl` 位于 `service/impl`、`*Ma
 |---|---|---|---|
 | `common-core` | 纯 JDK：Markdown 摘要、图片魔数、文本截断、邮箱脱敏、LIKE 清洗、敏感词匹配内核 | 极低 | 无 |
 | `common-api` | 跨服务契约：`ApiResponse` / `PageResult` / `ErrorCode` / `BizException`，以及 `content.api`、`moderation.api` 等跨域 SPI | 中 | 无 |
-| `common-web` | `CorsConfig` / `JacksonConfig` / `MyBatisPlusConfig` / `OpenApiConfig` / `WebMvcConfig`、`GlobalExceptionHandler`、`FileStorage`、`IpUtils`、`PageResults`、`SensitiveWordMatcherConfiguration`（配置 → Bean）、`RedisSlidingWindow` / `RedisStartupCheck` / `RedisSupportConfiguration`（Redis 限流与启动自检，可降级）、`cache/*`（`CacheStore` + `JsonCache` + `UserSnapshotCache` 通用读缓存）、`remote/RemoteErrors`（远端错误还原） | 低 | `common-api` + `common-core` + Web / Redis 技术栈 |
+| `common-web` | `CorsConfig` / `JacksonConfig` / `MyBatisPlusConfig` / `OpenApiConfig` / `WebMvcConfig`、`GlobalExceptionHandler`、`FileStorage`、`IpUtils`、`PageResults`、`SensitiveWordMatcherConfiguration`（配置 → Bean）、`lexicon/*`（动态词库同步：协调器 / 发布器 / 弹性订阅管理器，无 Supplier 时全程惰性）、`RedisSlidingWindow` / `RedisStartupCheck` / `RedisSupportConfiguration`（Redis 限流与启动自检，可降级）、`cache/*`（`CacheStore` + `JsonCache` + `UserSnapshotCache` 通用读缓存）、`remote/RemoteErrors`（远端错误还原） | 低 | `common-api` + `common-core` + Web / Redis 技术栈 |
 | `common-security` | `JwtTokenProvider` / `JwtAuthenticationFilter` / `JwtProperties`、`TokenRevocationStore`（Redis / 内存双实现）、REST 401·403 响应（通过 `AutoConfiguration.imports` 自动注册，不含 `SecurityFilterChain`） | 低 | `common-api` + Spring Security + Redis |
 | `gateway` | 纯 WebFlux 统一 API 网关：显式路由、Nacos 服务发现、Sentinel 网关流控、CORS、响应头去重 | 低 | `common-api` + Gateway / Nacos / Sentinel |
 
@@ -58,7 +58,7 @@ Controller 不直接 import Mapper、`*ServiceImpl` 位于 `service/impl`、`*Ma
 
 ```
 common-core ──┐
-              ├──→ common-web      （Web 技术件 + 敏感词装配 + Redis 限流 / 通用缓存 + 远端错误还原）
+              ├──→ common-web      （Web 技术件 + 敏感词装配与热更新同步 + Redis 限流 / 通用缓存 + 远端错误还原）
 common-api  ──┤
               └──→ common-security （JWT / 认证过滤器 / 令牌吊销 / 401·403）
 ```
@@ -115,7 +115,7 @@ common-api  ──┤
 | `common-core/content/api/QuotaType` | `common-api/content/api/QuotaType` | 跨域配额枚举属契约 |
 | `common-core/moderation/api/*` | `common-api/moderation/api/*` | 治理扩展点 SPI 与动作常量 |
 | `common-core/util/*` | `common-core/util/*` | 纯 JDK 工具原样迁移 |
-| `common-core/sensitive/SensitiveWordMatcher` | `common-core/sensitive/*` + `common-web` 装配 | 内核去掉 Spring 注解；配置绑定下沉到 `common-web` 的 `SensitiveWordMatcherConfiguration` |
+| `common-core/sensitive/SensitiveWordMatcher` | `common-core/sensitive/*` + `common-web` 装配 | 内核去掉 Spring 注解；配置绑定下沉到 `common-web` 的 `SensitiveWordMatcherConfiguration`；V53 起新增 `SensitiveWordNormalizer` / `MatchMode` / `SensitiveWordRule` / `AhoCorasickAutomaton`（自动机为包级私有）；阶段二新增 `common-web/lexicon/*`（协调器 / 发布器 / 弹性订阅管理器）；阶段三新增 `governance-service` 的 entity / map / service / controller 四层词库治理；阶段四在 `content` / `notification` / `identity` 各加一组 Feign 快照拉取适配器并补全身份域防线（见「动态敏感词词库」） |
 | `common-web/*` | `common-web/*` | 包名与职责不变 |
 | `common-security/*` | `common-security/*` | 原样迁移，补齐显式依赖 |
 | `common-test/*` | 未迁移 | 旧门禁面向 46 个 pom 的全仓（services / contracts），骨架阶段无法运行；新边界门禁已内嵌到 core / api |
@@ -133,6 +133,10 @@ common-api  ──┤
 | `POST /api/auth/register` 新增必填 `emailCode`，`phone` 被拒绝 | 手机号注册关闭、邮箱需 6 位验证码证明归属 | 前端先调 `POST /api/auth/register/email-code` 拿码；移除手机号输入；详见「注册与邮箱验证码」 |
 | `GET /api/admin/logs?operatorId=0` 由 400 变为合法筛选 | 到期自动解封 / 解禁以约定 ID `0` 记录，`@Positive` 会把它拦掉 | 改为 `@Min(0)`；`operatorId=0` 即「系统自动」，详见「到期解封 / 解禁（自动化）」 |
 | `UserBanExpiryService` → `UserPunishmentExpiryService`、`UserBanExpiryJob` → `UserPunishmentExpiryJob` | 同一套逻辑同时覆盖封禁与禁言，并接入审计 / 通知 / 邮件 | 仅 identity 内部类名变化；`UserMapper.selectExpired{Ban,Mute}Ids` 新增游标参数 `afterId` |
+| 新增 `PUT/DELETE /api/tags/{id}/follow`、`GET /api/tags/following`（V52） | 标签关注需要独立的写入口与「我关注的标签」列表 | `GET /api/tags/following` **必须登录**（Security 规则声明在 `/api/tags/**` 通配之前），游客 `401/10003` |
+| `GET /api/posts` / `GET /api/questions` 新增 `followingTags` 参数（V52） | 只看我关注标签的内容 | 需登录；与 `following=true` 同传 → `400/10001`；可与 `boardId` / `tagId` / `sort` 组合 |
+| `TagResponse` 新增 `followerCount` / `following`（V52） | 标签详情回显关注人数与当前用户是否已关注 | 游客与列表类接口的 `following` 为 `null`（前端据此隐藏关注按钮）；构造调用需补两个参数 |
+| 新增 `/api/admin/sensitive-words/**` 与 `/internal/sensitive-words/snapshot`（V53） | 动态词库的后台治理与跨服务回源 | 后台接口仅 ADMIN（版主 403）；内部端点走 `X-Internal-Token` fail-closed；网关已加路由 |
 
 ## 安全基线（§3.4 审计修复）
 
@@ -165,6 +169,10 @@ common-api  ──┤
 - **多实例**：`STELLAR_UPLOAD_DIR` 必须是所有 identity/content 副本共享的**绝对路径**（NFS、EFS、
   CephFS 等），并保证各服务进程对同一目录有读写权限。使用本地相对目录（默认 `./uploads`）只适用于
   单实例；多副本会因文件只落在其中一台而出现随机 404。
+- **启动门禁**：激活 `cloud` / `prod` / `production` / `staging` 任一 Profile 时，`LocalFileStorage`
+  会在启动阶段校验「绝对路径 + 目录可写」，不满足直接 fail-fast 阻断启动（不再只打 WARN 静默运行）。
+  单副本 cloud 联调确需相对路径时显式设置 `stellar.upload.allow-relative-in-cloud=true`；
+  `dev` / `test` Profile 行为不变。
 - **迁移**：切换到共享卷时，把历史 `uploads/avatars` 与 `uploads/posts` 原样复制到共享根目录；
   未复制、未登记的历史文件仍可能 404 或在注销后残留。
 - **路径安全**：`LocalFileStorage` 要求 `category` 是存储根下的严格子目录、`filename` 是单段文件名，
@@ -255,6 +263,14 @@ OAuth 回调的 `oauth-cb-ip:*` 同样不在成功后清零。两次验证注册
   旧快照把并发赢家已更新的计数读回旧值。
 - **私信未读与预览**：`markRead` 先锁会话行再清零；发送把「未读 +1」与「末条预览」拆成两条
   SQL，预览仅在 `last_message_id` 更新时覆盖，乱序消息不会回退列表摘要，也不会吞掉并发未读。
+- **私信撤回 / 单向删除 / 隐藏会话**（V46）：撤回（`POST /api/messages/{id}/recall`，120 秒窗口
+  `stellar.message.recall-window-seconds`）置 `status=RECALLED` 双向生效，原未读消息同步置已读并
+  `GREATEST` 钳制扣减接收者未读，末条预览改占位文案并推 `message_recalled` 帧；单向删除
+  （`DELETE /api/messages/{id}`）只置 `deleted_by_sender/receiver` 本侧标记，对方视图、未读、预览与
+  举报取证零影响，删末条时回写本侧 `*_override_last_message_*` 局部预览；隐藏会话
+  （`DELETE /api/conversations/{id}?clearHistory=`）清零本侧未读并可推进 `cleared_before_id` 清屏水位，
+  对方发新消息时 `updateLastMessageIfNewer` 原子复位 `hidden=0`、覆写列清空（水位保留，老历史不回潮）。
+  撤回后的消息拒绝新建举报（`reportRef` 404），已入库工单管理员 `adminRef` 仍可查证原文。
 - **关注锁序**：关注、取消关注与注销清理统一按用户 ID 升序加行锁；注销编排不预先锁本人行，
   由关注清理按全局升序建立锁后用 `FOR UPDATE` 当前读重查关系；关注额度在持有本人行锁后
   判定，取消关注允许对端已注销并释放关注名额，返回的粉丝数以锁内重读为准。
@@ -275,8 +291,43 @@ OAuth 回调的 `oauth-cb-ip:*` 同样不在成功后清零。两次验证注册
   `X-Event-Id`，notification 的 `NotificationEventEnvelope` 也携带 `eventId`。
 - **治理审计状态机**：`t_moderation_log.status` 为 `PENDING / SUCCESS / FAILED / UNKNOWN`。治理处置先用
   `REQUIRES_NEW` 写 `PENDING`，远端动作期间不持有数据库连接与行锁；成功后短事务写 `SUCCESS` 并登记通知
-  Outbox，失败写 `FAILED`。超过 5 分钟仍为 `PENDING` 的对账任务标记 `UNKNOWN` 并 ERROR 告警，后台日志页只展示
-  `SUCCESS` 行。
+  Outbox，失败写 `FAILED`。超过 5 分钟仍为 `PENDING` 的对账任务标记 `UNKNOWN` 并 ERROR 告警，后台日志页
+  默认只展示 `SUCCESS` 行（`status=ALL` 可查 `FAILED`/`UNKNOWN` 对账异常）。
+- **后台日志检索与安全导出（仅 ADMIN）**：`GET /api/admin/logs` 支持 `action`/`operatorId`/`targetType+
+  targetId`（校验走 `ModerationTargetType` 全集，含 BOARD/TAG/ANNOUNCEMENT/LOG）/`status`/`from..to`；
+  `GET /api/admin/logs/export` 流式导出 CSV（UTF-8 BOM + RFC-4180 + 公式注入转义）或 JSONL，游标分批
+  （`id < lastId + ORDER BY id DESC + LIMIT 500`）、缺省近 30 天、跨度上限 90 天、单次 10,000 行硬上限
+  （`X-Export-Truncated: true` + 尾行提示）；导出行为写 `ADMIN_LOG_EXPORT` 审计（REQUIRES_NEW 切写池）。
+- **管理端登录审计检索（仅 ADMIN）**：`GET /api/admin/login-audits` 支持 `userId` / `unmatchedOnly`
+  （`user_id IS NULL` 撞库与纯 IP 探测样本，与 userId 互斥）/ `result` / `reason` / `clientIp` 精确反查 /
+  `accountMasked` 右前缀 / `from..to`（默认近 7 天，跨度不超过审计保留窗口）；响应与日志零明文 IP，
+  一律 `IpMask` 脱敏。
+- **管理员用户治理与徽章后台（仅 ADMIN）**：governance `/api/admin/users/**` 支持角色升降与 DISABLED
+  停用/启用（防自改、防末位活跃 ADMIN 降级/停用、变更即吊销全部令牌并清缓存；启用绝不旁路解封 BANNED）
+  与管理员人工调分（`SUM(delta)==reputation` 不变量、公开明细零泄漏操作人）；identity
+  `/api/admin/badges/**`、`/api/admin/users/{id}/badges/**` 提供徽章后台 CRUD 与人工颁撤
+  （`is_system=1` 保护、停用徽章禁止新颁）。
+- **批量审处与举报自动收敛（MODERATOR/ADMIN）**：`POST /api/admin/reviews/batch`（批量审核）、
+  `POST /api/admin/content/batch`（批量处置，能力矩阵 fail-fast）、`POST /api/admin/reports/batch-resolve`
+  （批量处理举报，批内被前序收敛的工单记 `CONVERGED` 不报 409）；批量预检走 O(1) 批量 `adminRefs`
+  与 fail-closed 批量角色查询（`/internal/users/roles`，禁用 fail-open 的 findBriefs）；执行按
+  `(targetType, targetId ASC)` 排序、逐条独立短事务审计，单项失败不影响同批；举报受理与直接
+  隐藏/删除内容均按 id 升序锁收敛同目标 PENDING 举报并逐个发 `ReportResolvedEvent`。
+- **公告定时发布与 IMPORTANT 强制弹窗（管理端 ADMIN）**：governance `/api/announcements/**` 支持定时发布
+  （`RedisLeaseLock` 抢占 + 条件更新单赢家，多实例只有一个到期发布成功）与已读/确认记录（`t_announcement_read`）；
+  IMPORTANT 公告发布经 Outbox + Redis Pub/Sub 触发全站 SSE `announcement_popup` 强制弹窗，配合
+  `GET /api/announcements/pending-popups` 拉取 + `POST /api/announcements/{id}/acknowledge` 确认双保险兜底，
+  不写扩散 `t_notification`；权限口径：管理端 ADMIN，`pending-popups`/`read`/`acknowledge` 需登录，游客公告列表不受影响。
+- **搜索过滤与排序扩展（content，游客可读）**：`GET /api/search/{type}` 与 `GET /api/search` 新增可选
+  `boardId/tagId/authorId/from/to/solved` 过滤（`from/to` 自然日闭区间含当天；`authorId` 命中查看者互黑直接空页；
+  `type=user|tag` 传内容过滤或 `type=post` 传 `solved` 均 400/10001，概览为宽松口径并以 `filters` 回显），
+  `sort` 扩为 `relevance|latest|hot|likes` 白名单（`likes` 仅 post/answer，问题无点赞列显式拒绝；
+  搜索排序不带 `is_pinned`），`counts` 按同一组过滤条件统计；列表侧 `tagId` 过滤由内存 `IN` 改为
+  参数绑定的 `EXISTS` 子查询（`{0}` 占位符走预编译参数）。
+- **搜索按标签匹配内容（content，游客可读）**：整词精确命中启用标签（含别名）后，该标签下的帖子 / 问题
+  一并纳入结果，`relevance` 下标签命中排前（`hot / latest / likes` 不受影响）；`SearchItemResponse` 新增
+  `tags`（仅 post / question 有值，每页一次批量加载）与 `matchedByTag`。详见下文
+  「搜索按标签匹配内容（Phase 3）」。
 - **长事务拆分**：`AuthService.register` 的 BCrypt、`OAuthServiceImpl.bindGitHub` 的 GitHub HTTPS 请求，以及
   密码校验/BCrypt、邮件投递均移到事务外；治理处置保留同步 API 语义，但不再在长事务内执行 Feign。
 - **通知同步消费**：notification 内部事件端点按 `eventId` 幂等落库；邮件入队与 SSE 推送经
@@ -343,7 +394,7 @@ Outbox 参数默认值：`dispatch-interval-ms=2000`、`batch-size=50`、`max-at
 | `STELLAR_TRUSTED_PROXIES` | Gateway 可信代理 IP 正则（非 CIDR）；需覆盖每一层 Nginx/ALB 出口网段 | 是（gateway） |
 | `STELLAR_ALLOWED_HOSTS` | 允许写入 `X-Forwarded-Host` 的 host 列表，逗号分隔，支持 `*.example.com` | 是（gateway，生产域名） |
 | `STELLAR_EXPORT_MAX_BYTES` | 单个账号导出 ZIP 上限（字节，默认 33554432） | 否（identity） |
-| `STELLAR_UPLOAD_DIR` | 上传文件根目录；多实例必须是所有 identity/content 副本共享的绝对路径 | 是（多实例） |
+| `STELLAR_UPLOAD_DIR` | 上传文件根目录；多实例必须是所有 identity/content 副本共享的绝对路径（生产 Profile 下相对路径或不可写会启动失败） | 是（多实例） |
 
 ### 登录审计与数据清理
 
@@ -352,7 +403,8 @@ Outbox 参数默认值：`dispatch-interval-ms=2000`、`batch-size=50`、`max-at
 - **只存脱敏账号**（`a***@example.com` / `138****5678` / `st***`），不存明文账号、密码、令牌、验证码。
 - `client_ip` 存完整值仅用于取证，**不返回前端、不打印日志**；写审计失败只记一条 WARN（fail-open），
   不影响登录本身。
-- 无对外查询接口（本次范围不含后台审计页）。
+- 无按 `account_masked` 反查入口（防跨账号碰撞）；用户可经 `GET /api/account/login-history`
+  分页查询本人留存窗口内的登录历史（强制 `user_id = 当前登录用户`，IP/设备严格脱敏）。
 
 `IdentityDataCleanupJob` 每天 03:20 执行两件事：
 
@@ -449,12 +501,13 @@ Outbox 参数默认值：`dispatch-interval-ms=2000`、`batch-size=50`、`max-at
 | 导出分区 | `GET /internal/account-export/{userId}` | notification（messages / notifications） |
 | 注销清理 | `DELETE /internal/users/{userId}/content-data` | content |
 | 注销清理 | `DELETE /internal/users/{userId}/notification-data` | notification |
+| 注销清理 | `DELETE /internal/users/{userId}/announcement-data` | governance（公告已读/确认记录） |
 | 邮件清理 | `DELETE /internal/mails/users/{userId}` | mail（既有端点） |
 
 - **导出**：identity 聚合本地 `profile/reputation` 与两个远端 bundle，共 10 个分区；ZIP 写入 `t_account_export_archive`（`LONGBLOB`），
   任意 identity 实例均可下载，不再依赖本地 `./data/exports`。单包上限 `stellar.account.max-bytes`（默认 32MB），
   超出即 `FAILED`；要求 MySQL `max_allowed_packet >= 64M`。过期归档由每日任务与发起导出时的惰性清理共同回收。
-- **注销**：`confirm` 先做只读校验，再按 **mail → notification → content** 调用远端清理，全部成功后才在本地事务中消费 token、
+- **注销**：`confirm` 先做只读校验，再按 **mail → notification → governance → content** 调用远端清理，全部成功后才在本地事务中消费 token、
   应用 content 返回的计数/声望修正并执行 identity 本地参与者与匿名化。任一远端失败即报错且不消费 token；所有清理接口幂等，
   用户可用同一 token 重试。远端已提交的清理不会因本地失败而回滚，这是无 2PC 下的明确取舍。
 - **content 清理范围**：本人帖子/问题/回答/三类评论逻辑删除（`deleted=1`），级联删除会变成孤儿的评论/回答；
@@ -462,6 +515,7 @@ Outbox 参数默认值：`dispatch-interval-ms=2000`、`batch-size=50`、`max-at
   并清空指向已删回答的 `accepted_answer_id`。跨域修正（获赞数、回答数、声望）作为返回值交给 identity 回写。
 - **notification 清理范围**：本人参与的私信会话与消息、通知（recipient 或 actor 命中）、通知偏好、摘要设置/摘要头；
   摘要明细按 `digest_id IN (...)` 删除，绝不再把摘要主表 ID 当明细主键。
+- **governance 清理范围**：`t_announcement_read` 公告已读/确认记录，按用户全量删除（幂等）。
 - **mail 清理范围**：邮件偏好、退订令牌、抑制记录与 `t_email_outbox` 全部状态行；`EmailDispatcher` 发信前复查
   `t_user.deleted=0`，注销后的残留 outbox 会标记 `USER_DELETED` 而不是继续投递。
 - **附件**：`t_user_upload` 登记 identity 头像与 content 帖子配图；注销时删除登记文件，并 best-effort 扫描本人帖子
@@ -488,7 +542,7 @@ Outbox 参数默认值：`dispatch-interval-ms=2000`、`batch-size=50`、`max-at
 | Redis | `127.0.0.1:6379`（db 0） | 无 | `spring.data.redis.password`（默认空） | `REDIS_HOST` / `REDIS_PORT` / `REDIS_PASSWORD` / `REDIS_DATABASE` |
 | Nacos | `127.0.0.1:8848` | `nacos` | `spring.cloud.nacos.*.password`（默认空） | `NACOS_ADDR` / `NACOS_USERNAME` / `NACOS_PASSWORD` / `NACOS_IP` |
 
-过渡期 5 个服务统一共享 `stellarloft` 库，表结构由 `content-service` 的 Flyway（V1–V41）统一迁移（其余 4 个服务关闭 `flyway.enabled`），JDBC URL 带 `createDatabaseIfNotExist=true`。各服务已排除 `UserDetailsServiceAutoConfiguration` 避免生成临时密码警告，并屏蔽常见 TUN 虚拟网卡（`Mihomo` / `utun.*` / `tun.*`）干扰 Nacos 选址。V34 新增 `t_event_outbox` / `t_event_inbox`，并给 `t_moderation_log` 增加 `status` / `error` 与状态索引。V40 把 `t_email_outbox.user_id` 放宽为可空：注册验证码在账号创建前发出，没有用户行。V41 给 `t_user.muted_until` 加索引（`idx_user_muted_until`），支撑每分钟的到期禁言扫描。
+过渡期 5 个服务统一共享 `stellarloft` 库，表结构由 `content-service` 的 Flyway（V1–V53）统一迁移（其余 4 个服务关闭 `flyway.enabled`），JDBC URL 带 `createDatabaseIfNotExist=true`。各服务已排除 `UserDetailsServiceAutoConfiguration` 避免生成临时密码警告，并屏蔽常见 TUN 虚拟网卡（`Mihomo` / `utun.*` / `tun.*`）干扰 Nacos 选址。V34 新增 `t_event_outbox` / `t_event_inbox`，并给 `t_moderation_log` 增加 `status` / `error` 与状态索引。V40 把 `t_email_outbox.user_id` 放宽为可空：注册验证码在账号创建前发出，没有用户行。V41 给 `t_user.muted_until` 加索引（`idx_user_muted_until`），支撑每分钟的到期禁言扫描。V42 给 `t_user_block` 增加 `(blocked_id, blocker_id)` 覆盖索引与 `(blocker_id, created_at, id)` 分页索引（替换旧 `idx_blocked`）。V43 更新 `t_user_block` 表注释，明确单向记录、双向全局阻断社交写互动与登录态读隔离。V51 引入标签治理：`t_tag` 增 `is_active` / `description` / `updated_at` 与 `idx_tag_active_hot`，并新建别名表 `t_tag_alias`（见下节）。V52 引入标签关注：`t_tag` 增 `follower_count`，并新建关注关系表 `t_tag_follow`（见「标签关注（V52）」）。V53 引入动态敏感词词库：新建 `t_sensitive_word`（归一化列唯一键）与单行版本表 `t_sensitive_word_meta`（见「动态敏感词词库（V53）」）。
 
 ### 过渡期共库与只读跨域 Mapper 白名单
 
@@ -498,12 +552,378 @@ Outbox 参数默认值：`dispatch-interval-ms=2000`、`batch-size=50`、`max-at
 |---|---|---|---|
 | `StatisticsMapper` | governance | identity / content / mail 多域表 | 运营看板只读聚合（评论三表、互动、浏览日表、邮件 outbox 等） |
 | `SearchMapper` | content | identity `t_user` | 搜索结果的作者昵称 / 头像投影 |
-| `RecommendationMapper` | content | identity `t_user`、`t_user_block` | 推荐候选作者信息与拉黑过滤 |
+| `RecommendationMapper` | content | identity `t_user` | 推荐候选作者信息 |
 | `MailUserDirectoryMapper` | mail | identity `t_user` | 发信前读取收件人邮箱 / 昵称 |
 
 - 只允许 `SELECT`；禁止 `INSERT / UPDATE / DELETE / DDL`；不得返回 email / phone 等 PII（`MailUserDirectoryMapper` 的邮箱仅用于发信，不得出站到 API）。
 - 新增跨域读必须先更新本表并补只读边界测试（`StatisticsMapperBoundaryTest`、`CrossDomainReadOnlyMapperTest`、`MailUserDirectoryMapperBoundaryTest`）。
 - 统计口径：评论总量与趋势合并 `t_comment` / `t_answer_comment` / `t_question_comment`，并排除父内容已删除或未发布的孤儿评论与互动；`bannedUsers` 只统计永久封禁或未到期封禁。
+
+### 标签治理：停用与别名（V51）
+
+标签（`t_tag`）在 V51 之后有「启用 / 停用」两种状态，并可以有别名（`t_tag_alias`）。五条不变量写在
+`TagServiceImpl` 的类注释里，这里只列对外可见的口径：
+
+| 位置 | 停用标签 | 别名 |
+|---|---|---|
+| `GET /api/tags`（热门 / 发帖联想） | **排除**（SQL 层 `is_active = 1`） | — |
+| `GET /api/tags/{id}` | **正常返回**，`active=false`（旧链接可用） | — |
+| `GET /api/posts?tagId=` / `GET /api/questions?tagId=` | **正常返回**（既有内容可访问） | — |
+| 搜索联想 `suggestTags`、标签页签 `countTags` / `searchTags` | **排除** | 命中别名时返回规范标签，`snippet` / 副标题写「别名：xxx」；页签**逐词 AND**（词内 `name` / 别名取或），联想按**整串短语** |
+| `GET /api/search/{post,question}?q=`（按标签匹配内容） | **不参与匹配**（`is_active = 1`） | 命中别名时按**规范标签**匹配它名下的内容 |
+| `PUT /api/tags/{id}/follow`（V52） | **拒绝关注**（`409/20005`），但**允许取关**（否则用户清不掉） | 关注只接受规范标签 ID；别名不是实体，没有自己的关注关系 |
+| `GET /api/tags/following`（V52） | **包含**已停用标签（带 `active=false`），方便用户取关 | — |
+| `GET /api/posts` / `GET /api/questions?followingTags=true`（V52） | 只按**启用**标签匹配内容 | — |
+| 发帖 / 提问选标签 | 新增时拒绝（`409/20005`）；编辑时允许保留原有关联（**仅**已发布编辑 / 草稿保存 / 隐藏内容编辑） | 自动归一到规范标签，不新建 `t_tag` 行 |
+| 帖子 / 问题详情里展示的标签 | 照常展示（数据真实） | — |
+
+- **页签与联想的两种匹配口径**（刻意不同，不要「统一」掉）：搜索**页签**（`countTags` / `searchTags`）按词拆开，
+  **每个词都要命中名称或某个别名**（逐词 `AND`、词内 `name OR 别名`）；**联想**（`suggestTags`）只接收一个
+  「整串短语」模式，多词输入要求名称或别名连续包含该短语——补全场景下整串匹配更贴近意图，拆词会把不相关标签
+  塞进下拉框。别名一律用 `EXISTS` 而不是 `JOIN`，名称与别名同时命中时仍只算 1 行。
+  实现上 `OR EXISTS` **必须写在 `<foreach>` 内部**：`<foreach>` 只把 item 绑定成 `__frch_pattern_N`，
+  循环外的 `#{pattern}` 没有对应参数，MyBatis 直接抛 `BindingException: Parameter 'pattern' not found`
+  （整个页签 500，不是「结果不准」）。`SearchMapperFilterSqlTest` 用 H2 实测守这条，
+  `SearchServiceImplTest` 另有 SQL 文本断言守写法。
+- **命名空间互斥**：同一个字符串要么是某个标签的名字、要么是某个标签的别名。应用层在同一事务里先锁标签行
+  （`SELECT ... FOR UPDATE`）再同时查两张表，冲突返回 `409/20007`「标签名或别名已存在」；库侧只有 `uk_name` /
+  `uk_tag_alias` 两道唯一键兜底。
+- **合并**：源标签的全部别名改指向目标标签，源标签名自动成为目标标签的别名（`source=MERGE`，
+  `merged_from_tag_id` 记录被合并掉的源 ID，便于旧链接溯源）；目标标签必须启用，否则 `409/20005`。
+- **改名与别名**：`keepOldNameAsAlias=true` 时把旧名加成别名；**只改大小写不算改名**（`java` → `Java`
+  在 `utf8mb4_0900_ai_ci` 下是同一个词），此时忽略该开关，否则会造出「名称 == 别名」的行破坏 I1。
+- **删除空标签**：别名一并删除，避免别名指向不存在的标签。
+- **审计**：`TAG_CREATE` / `TAG_ACTIVATE` / `TAG_DEACTIVATE` / `TAG_ALIAS_ADD` / `TAG_ALIAS_REMOVE` 与既有
+  `TAG_RENAME` / `TAG_MERGE` / `TAG_DELETE` 同属 `TAXONOMY` 类别，后台按「分类学」或精确动作名都能筛到。
+- **自动建标签开关**：`stellar.content.tag.auto-create`（`STELLAR_TAG_AUTO_CREATE`，默认 `true`）。设为 `false`
+  后发帖 / 提问只能选已有且启用的标签（别名仍自动归一），适合标签库完全由管理员维护的站点。
+
+> [!IMPORTANT]
+> 别名与标签名分属两张表，数据库无法原子保证互斥，仍存在极小竞态窗口（管理员给 A 加别名 `js` 的同时，
+> 有用户发帖自动创建了名为 `js` 的标签）。**不要**为此引入 `GET_LOCK`（H2 不支持，测试会失效）。
+> 上线后按需执行巡检 SQL，发现冲突由管理员合并：
+>
+> ```sql
+> SELECT a.id AS alias_id, a.alias, a.tag_id AS alias_tag_id, t.id AS tag_id, t.name
+> FROM t_tag_alias a
+> JOIN t_tag t ON t.name = a.alias;
+> ```
+
+### 搜索按标签匹配内容（Phase 3）
+
+把**整个规范化查询词**当作候选标签名做精确匹配（大小写不敏感由库排序规则保证），命中启用标签的名称或
+任一别名后，该标签名下的帖子 / 问题一并纳入搜索结果。回答不参与（它没有自己的标签）。
+
+- **刻意保守的匹配语义**：搜 `Spring Boot` 命中标签「Spring Boot」；搜 `C++` / `C#` 命中同名标签
+  （正好补上 ngram 全文检索对纯符号无能为力的短板）；但搜 `Java 并发` **不会**因为存在标签「Java」
+  就把所有 Java 帖子拉进来——这类需求用 `tagId` 过滤。停用标签不参与匹配。
+- **红线：外层括号**。文本条件与标签 `OR EXISTS` 必须被同一对括号包住：
+  `AND ( <MATCH / LIKE 条件> OR EXISTS(标签关联) )`。少了这对括号，`OR` 会越过
+  `deleted = 0` / `status = 'PUBLISHED'` / 封禁作者 / 拉黑作者四道门，草稿、隐藏内容与被拉黑作者的内容
+  就会泄漏。`SearchServiceImplTest#tagOrExistsIsWrappedInTheSameParenthesesAsTheTextCondition`
+  用 SQL 文本断言守着这条（反射读 `@Select`，从 `OR EXISTS` 往前找配对的左括号，再断言四道门都在它之前）。
+- **回退判定只用纯文本计数**。「全文为 0 才回退 `LIKE`」的判定必须用 `matchedTagId = null` 的纯文本计数，
+  否则搜 `C++` 时标签命中让总数大于 0，系统不再回退，正文里写了 `C++` 却没打标签的帖子会被漏掉。
+  实现是两段式：先用 `null` 判 `fulltext` 标志，再（仅当命中标签时）用最终标志算一次「文本 OR 标签」。
+  纯文本已大于 0 时也要算这一次，否则 `counts` 与列表口径不一致。
+- **结果字段**：`tags` 只对 post / question 有值（`[{id, name}]`，其它类型空数组），每页用一次批量查询
+  `selectTagsByPostIds` / `selectTagsByQuestionIds` 加载，禁止 N+1；`matchedByTag` 按条目真实关联判定
+  （同一页里文本命中与标签命中可以共存，前端只对后者显示徽标、不强求文本高亮）。
+- **排序**：`relevance` 下标签命中优先（`tag_hit DESC` 在最前），`hot / latest / likes` 完全不受影响。
+  这是产品决策，调整只改 `SearchMapper` 里对应的那一个 `<choose>` 分支。
+- **上线前真库冒烟（必做）**：执行 `V51` 迁移后，对 `OR EXISTS` 分支做 `EXPLAIN` 确认走
+  `t_post_tag` / `t_question_tag` 索引；用真实「C++」标签验证标签命中与 `matchedByTag`。
+  标签页签另需验证多词查询（`Kotlin 协程` 这类「一个词命中名称、另一个词命中别名」的输入）在真实
+  `_ai_ci` 排序规则下命中且不重复。注意 `EXPLAIN` 里别名的 `LIKE '%词%'` 必然是
+  `type=ALL`（前导通配符用不上 `uk_tag_alias`），标签量上到万级后需要改为 ngram 全文或前缀匹配。
+
+### 标签关注（V52）
+
+`t_tag_follow(user_id, tag_id)` 记录「谁关注了哪个标签」，`t_tag.follower_count` 是它的冗余计数。
+关注是**读扩散**：只写关系表，绝不向关注者写 `t_notification`——写扩散会让一次发帖的写入量随关注人数
+线性放大，与公告模块采用读扩散的理由一致。
+
+| 接口 | 鉴权 | 行为 |
+|---|---|---|
+| `PUT /api/tags/{id}/follow` | 登录 | 幂等关注，返回 `{tagId, following:true, followerCount}`；停用标签 `409/20005`；第 101 个 `409/20005` |
+| `DELETE /api/tags/{id}/follow` | 登录 | 幂等取关，返回 `{tagId, following:false, followerCount}`；标签不存在也返回成功（`followerCount=0`） |
+| `GET /api/tags/following?page&pageSize` | 登录 | 我关注的标签，按关注时间倒序，`pageSize ≤ 50`，**含已停用标签** |
+| `GET /api/tags/{id}` | 公开 | 增 `followerCount`；登录时再加 `following`（游客 `null`） |
+| `GET /api/posts?followingTags=true` / `GET /api/questions?followingTags=true` | 登录 | 带有任一我关注的**启用**标签的内容；与 `following=true` 互斥（`400/10001`） |
+
+- **上限与 TOCTOU**：`TagFollow.MAX_FOLLOWING = 100`。先 `SELECT tag_id FROM t_tag_follow WHERE user_id = ?
+  FOR UPDATE` 拿到行锁（InnoDB RR 下对该索引区间加 next-key 锁，同一用户的并发关注被串行化），再判上限。
+  锁的是本域表，不是 `t_user`，因此不会与 identity 的关注 / 拉黑写路径交叉死锁。判定顺序是
+  **先「是否已关注」再「是否满额」**：否则满 100 时重复关注同一个标签会误报超限。
+- **计数不漂移**：只有 `INSERT` 真的成功才 `follower_count + 1`（撞 `uk_tag_follow` 视为已关注），
+  只有 `DELETE` 影响行数为 1 才 `GREATEST(follower_count - 1, 0)`；合并与账号清理一律用 `COUNT` 重算兜底。
+- **关注流 SQL**：先取我关注的启用标签 ID（≤100 个），再用参数绑定的
+  `EXISTS (SELECT 1 FROM t_post_tag ft WHERE ft.post_id = t_post.id AND ft.tag_id IN ({0},{1},...))`；
+  占位符由程序按数量生成，**标签 ID 一个都不拼进 SQL**（`FollowingTagFilter` 的注释里写了这条边界）。
+  关注了 0 个可用标签时直接空页，连身份服务的拉黑查询都不发；`applyPublicAuthorVisibility` 与
+  `blockedIds` 排除照旧叠加。
+- **合并 / 删除联动**：合并时把源标签的关注者去重后补插到目标（撞 `uk_tag_follow` 会回滚整笔合并），
+  删除源标签的关注行，再 `COUNT` 重算目标的三个计数；删除空标签时一并删除它的关注行。
+- **账号注销**：`ContentAccountPurgeService` 按「先采集受影响的标签 ID → 删除关注行 → 重算 `follower_count`」
+  的顺序处理。**漏掉重算会让关注数永久虚高**，`ContentAccountPurgeServiceTest` 用 `InOrder` 守着这个顺序。
+- **限流**：`/api/tags/*/follow` 已加入网关的 `stellar_write_engagement_api` 组（写互动 400 QPS / burst 100），
+  否则刷关注只能被公共读限流约束。`GatewaySentinelRuleTest` 直接读规则 JSON 断言这条。
+- **上线前真库冒烟（必做）**：执行 `V52` 迁移后验证并发关注上限（两个请求同时关注第 100 / 101 个标签）、
+  `SELECT ... FOR UPDATE` 的执行计划命中 `idx_tag_follow_user_created`，以及合并后 `follower_count`
+  与 `SELECT COUNT(*) FROM t_tag_follow WHERE tag_id = ?` 一致。
+
+### 动态敏感词词库（V53，阶段一）
+
+`V53` 建两张表：`t_sensitive_word`（词条）与 `t_sensitive_word_meta`（单行版本号 + 写锁）。
+本阶段只落「数据库 + 匹配内核 + 跨服务契约」——后台 CRUD、Redis Pub/Sub 热更新、各服务接入与
+身份域防线属后续阶段。装配与调用方**零改动**：词表仍来自 `stellar.moderation.sensitive-words`，
+拦截入口仍是 content 的 7 处与私信 1 处。变的只有匹配算法本身，方向是**收紧**——全角与零宽拆字绕过
+从此被拦住；静态配置一律按 `CONTAINS` 解析，因此不存在「模式放宽」的可能。
+
+| 表 | 关键点 |
+|---|---|
+| `t_sensitive_word` | `word`（展示原文）+ `normalized_word`（NFKC + 去零宽 + 小写）；唯一键 `uk_sensitive_word_norm` 建在归一化列上，只改大小写 / 全半角 / 插零宽的变体在入库时就被挡住 |
+| `t_sensitive_word_meta` | 固定 `id = 1`，`version` 单调递增。写事务先 `SELECT ... FOR UPDATE` 拿这一行，把「词表变更的提交顺序」与「版本号递增顺序」绑死 |
+
+- **为什么版本号不用 `MAX(updated_at)` 或 `COUNT(*)`**：`DATETIME` 只精确到秒，且存在「先生成时间戳、
+  后提交」的倒挂；`COUNT(*)` 对「改词」和「一启一停」完全失真。单行行锁把并发写串行化，消费端对账
+  只读这一行主键（`< 1ms`），版本未变就直接返回空列表，不扫词条表。
+- **生命周期**：临时下线用 `is_active = 0`（保留记录，仍占唯一键）；删除是**物理删除**（释放唯一键，
+  同名词之后可重新录入）。两种操作的历史都留在不可篡改的 `t_moderation_log`。
+- **匹配内核升级**（`common-core`，零框架依赖）：`String#contains` 的双层暴力扫描换成 Aho-Corasick
+  单遍扫描——单次校验 `O(|文本|)`，与词表规模无关（10 万字正文 × 5000 词仍在毫秒级，用例里有对比断言）；
+  匹配前统一走 `SensitiveWordNormalizer`（NFKC + 剥离 `\u200B` 等六类隐形符 + `Locale.ROOT` 小写），
+  堵掉全角 `Ｓｐａｍ` 与零宽拆字 `赌\u200B博` 两类绕过；新增 `WHOLE_WORD` 模式，短英文违禁词 `av`
+  不再误杀 `Java` / `Maven` / `Class`（汉字与标点算边界，因此 `免费av视频` 仍被拦）。
+- **读路径无锁**：`SensitiveWordMatcher` 用 `AtomicReference<WordSnapshot>` 持有「已编译好的自动机」，
+  `contains` 只在入口取一次快照；动态规则热替换在私有监视器内完成「归一化 → 合并 → 编译 → 原子换指针」，
+  读者永远看不到半截词表。版本号只增不减，迟到的旧版本（乱序广播、慢节点回放）被静默丢弃。
+- **审计**：`ModerationTargetType.SENSITIVE_WORD`（14 字符 ≤ `VARCHAR(16)`）与 7 个 `SENSITIVE_WORD_*`
+  动作（最长 27 ≤ `VARCHAR(32)`）已就位，后台日志按 `targetType=SENSITIVE_WORD` 或类别
+  `action=SENSITIVE_WORD` 筛选可用。`ModerationAction#targetTypeOf` 对它做了**前缀特判**——
+  按「首个下划线」切会得到 `SENSITIVE`，它恰好也塞得进 `VARCHAR(16)`，落库不报错但筛选会直接 400。
+- **YAML 键纪律**：`stellar.moderation.sensitive-words` 已作为标量字符串绑定，动态词库的同步参数
+  必须用独立前缀 `stellar.moderation.sensitive-lexicon.*`（`enabled` / `sync-interval-ms` 等），
+  否则 Spring 会报绑定冲突。
+- **H2 口径**：`SensitiveWordMigrationTest` 直接执行迁移脚本原文，只有一处替换——`normalized_word`
+  在 H2 用 `VARCHAR_IGNORECASE(64)` 模拟 MySQL 的 `utf8mb4_0900_ai_ci`，否则「大小写变体撞唯一键」
+  在 H2 上永远为绿。`ON UPDATE CURRENT_TIMESTAMP` 属 MySQL 侧行为，H2 只验证建表可执行。
+- **上线前真库冒烟（必做）**：MySQL 8.0 执行 `V53` 后验证 ① `uk_sensitive_word_norm` 对 `"Ｆｒｅｅ"`
+  与 `"free"` 互斥；② `t_sensitive_word_meta` 只有一行且 `version` 单调递增；③ `updated_at` 的
+  `ON UPDATE CURRENT_TIMESTAMP` 生效（`UPDATE t_sensitive_word SET remark = 'x' WHERE id = 1` 后时间前进）。
+
+### 动态敏感词词库（阶段二：热更新同步引擎）
+
+阶段一把内核做成「能热替换」，阶段二解决「谁来喂词」。`common-web` 新增 `com.stellarloft.common.lexicon`
+包，把「拉取 → 合并 → 编译 → 原子换指针」串成一条自动流水线；**`common-core` / `common-api` 与 5 个业务服务的
+Java 代码一行未改**，也没有新增任何 POM 依赖。
+
+| 组件 | 职责 |
+|---|---|
+| `SensitiveWordSnapshotSupplier` | 纯 Java SPI：`fetchIfUpdated(currentVersion)`。由各业务服务用**已有的** OpenFeign 实现（阶段四已在 `content` / `notification` / `identity` 接线），`common-web` 仍不引入 Spring Cloud |
+| `SensitiveWordSyncCoordinator` | 同步中枢：启动首拉、广播抖动、周期对账、Single-Flight 合并、失败降级、指标 |
+| `SensitiveWordSyncPublisher` | `RedisSensitiveWordSyncPublisher`（只发版本号信号）/ `NoopSensitiveWordSyncPublisher`（Redis 关闭时） |
+| `ResilientSensitiveWordSyncManager` | 弹性托管订阅容器：启动失联后台重试、5 分钟巡检、恢复即补拉 |
+| `SensitiveLexiconProperties` | `stellar.moderation.sensitive-lexicon.*` 参数（默认值即生产值） |
+
+- **四个触发源**：`startup`（`ApplicationReadyEvent` 后的异步首拉，失败按 2s / 5s / 10s 退避）、
+  `pubsub`（收到广播，带 `[0, max-jitter-ms]` 抖动）、`poll`（`@Scheduled` 周期对账，Redis 停服时的
+  最终一致兜底）、`local` / `manual`（治理侧本机重载与管理员手动重载）。
+- **Single-Flight 合并**：同一实例同一时刻最多 1 个在飞 RPC；在飞期间到达的信号不排队、不重复拉，
+  只让排队标志再置一次。于是 **20 条并发广播最多产生 2 次 RPC**（1 次立即 + 1 次追平），不是 20 次。
+  第二个 RPC 是必需的——信号 v12 可能在服务端提交 v12 之前就到了，第一次只拿得到 v11。
+  用例 `concurrentSignalsAreCoalesced` 盯着这条；去掉合并闸门后实测变成 6 次（用例红）。
+- **同版本强制重编译**：`changed=true` 且版本号与本地相同时按 `force` 重建。这条不是优化而是**必需**：
+  `t_sensitive_word_meta` 缺行时治理侧版本恒为 0，消费端也是 0，若按「同版本跳过」处理，
+  引导期的第一份全量词表永远装不进内核。
+- **无 Supplier 时全程惰性**：`hasSupplier()` 用 `ObjectProvider` 运行时解析，为空时首拉 / 对账 / 信号 /
+  订阅全部直接返回，连 `RedisMessageListenerContainer.afterPropertiesSet()` 都不调——**mail 这类不参与词库的
+  服务不会多出一条 Redis 订阅连接**。这也是「阶段二结束时线上行为零变化」的技术保证。
+- **为什么不用 `@ConditionalOnBean(SensitiveWordSnapshotSupplier.class)`**：`common-web` 是组件扫描类库
+  （启动类 `scanBasePackages` 里服务包在前、`com.stellarloft.common` 在后），`@ConditionalOnBean` 只在
+  自动配置里可靠。今天恰好能命中，但只要有人把 `com.stellarloft.common` 排到前面，全站同步就会被静默关掉。
+  改用 `ObjectProvider` 换零顺序依赖。
+- **发布器为什么是两个互斥的 `@ConditionalOnProperty`**：在组件扫描的 `@Configuration` 里
+  `@ConditionalOnMissingBean` 依赖 `@Bean` 方法注册顺序（Spring 只在自动配置里保证），
+  改用「Redis 开 → Redis 实现；Redis 关/缺省 → Noop」的属性互斥，结果与顺序无关。
+- **失败降级**：Supplier 抛异常（治理服务宕机 / 表未建 / 超时）只限频 WARN + 记 `failed` 指标，
+  内存里的旧词库继续拦截；Redis 广播失败**吞掉不抛**（数据库已提交，广播失败不能让管理员看到 500）。
+  坏 JSON 只记 debug，绝不打断订阅线程。
+- **保密**：Redis 载荷只有 `{version, publishedAt, reason}`；日志只有 `version` / `count` / `trigger`；
+  指标标签只有有限枚举（`trigger` 5 个值、`result` 3 个值），不含版本号或词条。
+- **Jackson 陷阱**：`JacksonConfig` 把 `long` 全局序列化成字符串，所以 Redis 里的载荷实际是
+  `{"version":"42",...}`。反序列化回 `long` 依赖 Jackson 默认的 String→number 强转，
+  `RedisSensitiveWordSyncPublisherTest` 有一条专门的往返用例守着——某天有人收紧 `CoercionConfig`
+  就会在这里先红，而不是线上静默丢帧。
+
+参数（`stellar.moderation.sensitive-lexicon.*`，全部有生产默认值，服务不配也能跑）：
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `enabled` | `true` | 总开关；关掉后协调器 / 发布器 / 订阅管理器全部不注册，退回纯静态词表 |
+| `sync-enabled` | `true` | 周期对账开关；关掉只留「启动首拉 + 广播」，Redis 丢包会长期陈旧，生产不建议关 |
+| `sync-interval-ms` | `30000` | 对账间隔，也是 Redis 不可用时的收敛上限 |
+| `sync-initial-delay-ms` | `15000` | 首次对账延迟，给治理服务留启动时间 |
+| `max-jitter-ms` | `300` | 广播后的随机抖动上限，防 10+ 实例同时回源；设 0 表示不抖动 |
+| `startup-retries` | `true` | 启动首拉失败是否按 2s / 5s / 10s 有界重试 |
+
+> 阶段二**不接业务服务**：当时没有服务注册 `SensitiveWordSnapshotSupplier`，所以引擎全程惰性——
+> 匹配结果、线程数、Redis 连接数与阶段一完全一致。三个消费端的 Feign Supplier 与 identity 防线由阶段四补上。
+
+### 动态敏感词词库（阶段三：治理端词库管理）
+
+阶段二解决了「谁来喂词」，阶段三解决「词从哪来、谁能改」。`governance-service` 成为词库的
+**唯一真相源**：后台 CRUD / 批量 / 试测 / 巡检 / 手动重载，外加 `/internal/sensitive-words/snapshot`
+只读快照；`gateway` 放行 `/api/admin/sensitive-words/**`。**`common-core` / `common-api` / `common-web`
+一行未改，也没有新增任何 POM 依赖。**
+
+| 层 | 新增 |
+|---|---|
+| `entity` | `SensitiveWord`（无 `@TableLogic`——表里没有 `deleted` 列，删除是物理删除） |
+| `map` | `SensitiveWordMapper`（快照读取 / 归一化冲突预检 / 批量存在性预检 / 条件启停 / 显式列更新）、`SensitiveWordMetaMapper`（单行版本表的标量 SQL，不建 entity） |
+| `service` | `SensitiveWordService` + `impl/SensitiveWordServiceImpl` |
+| `controller` | `AdminSensitiveWordController`（`/api/admin/sensitive-words`）、`InternalSensitiveWordController`（`/internal/sensitive-words/snapshot`） |
+| `dto` / `vo` | 7 个请求对象 + 5 个响应对象 + `SensitiveWordQuery` |
+
+端点（全部 ADMIN；`/api/admin/**` 的 MODERATOR 放行之外再收紧一层）：
+
+| 方法与路径 | 要点 |
+|---|---|
+| `GET /api/admin/sensitive-words` | `keyword`（≤64，同时匹配原文与归一化词，`% _ \` 已剥离）、`category` / `matchMode`（支持 `ALL`）、`active`、`page` / `pageSize`（≤50）；按 `updated_at DESC, id DESC` |
+| `GET /{id}` · `POST ""` · `PUT /{id}` · `DELETE /{id}` | 创建返回 **201**；不存在 `404/20004`；归一化撞唯一键 `409/20007`；删除是**物理删除**并释放唯一键 |
+| `POST /{id}/activate` · `POST /{id}/deactivate` | **幂等**：状态未翻转就不递增版本、不写审计、不广播 |
+| `POST /batch-import` | 单事务：整批最多递增**一次**版本、写**一条**审计、广播**一次**；`skipDuplicates=false` 时有重复即整批 409 |
+| `POST /batch-status` | 仅真正翻转的行计入 `updated`；`updated=0` 时什么都不做 |
+| `POST /test` | 只读试词：`hit` / `matcherWordCount` / `dynamicVersion` / `matchedCategories`；**不落库、不写日志、不回显命中词** |
+| `GET /status` | `dbVersion` 与 `localMatcherVersion` **并排**——两者不等就是「本机还没追平」 |
+| `POST /reload` | 本机 `forceSync()` → 广播当前 DB 版本 → 写 `SENSITIVE_WORD_RELOAD`（`targetId=0`） |
+| `GET /internal/sensitive-words/snapshot?afterVersion=` | 供各服务回源；版本未前进时只读单行版本表返回 `changed=false`，不扫词条表 |
+
+- **写事务的锁序是这套设计的地基**：进事务后第一条 SQL 恒为
+  `SELECT version FROM t_sensitive_word_meta WHERE id = 1 FOR UPDATE`。它拿 InnoDB 排他行锁并持有到提交，
+  于是「词表变更的提交顺序」与「版本号递增顺序」被数据库绑死——同时解决三件事：版本号倒挂、
+  并发导入同一归一化词的校验竞态、以及快照读到的版本与词条不同源。用例
+  `concurrentWritesSerializeOnTheMetaRowLock` 用双线程真库验证：版本 `+2`、两条审计都落库。
+- **快照必须在事务内构造**。`incrementVersion()` 之后、提交之前读启用词条，读到的正是「本版本号对应的词表」；
+  若改成提交后再读，另一个管理员的下一次写入可能已经插进来，快照就会带着 v10 的版本号装 v11 的词。
+  `/snapshot` 的版本号与词条同理由同一个 `@Transactional(readOnly = true)` 事务保证
+  （InnoDB `REPEATABLE READ` 共享一个 ReadView）。
+- **治理服务自己就是本机 Supplier**：`SensitiveWordService extends SensitiveWordSnapshotSupplier`。
+  它既是写入方也要喂本机内核（管理员改完词要立刻能在 `/test` 里看到），两者读的是同一份数据，
+  拆成两个 Bean 只会多一处可能漂移的实现。于是治理端自动获得「启动首拉 + 30s 对账 + 广播触发」。
+- **幂等靠条件更新的影响行数，不靠先查后写**：`WHERE is_active <> #{active}` 影响 0 行即「无需变更」。
+  先查后写在并发下会漏判——两次点击都读到旧状态，审计里就会出现两条。
+- **`updateById` 有个坑**：它按 `NOT_NULL` 策略生成 SET，传 `null` 的字段被整列跳过，
+  于是「清空备注」永远清不掉。编辑走 `updateWordById`（显式列 + `remark` 标 `jdbcType=VARCHAR`），
+  用例 `updateRecomputesNormalizedWordAndKeepsUnsetFields` 盯着这条。
+- **审计 detail 绝不出现词条**：只写 `wordLen=6, category=ABUSE, matchMode=CONTAINS, active=1, source=MANUAL`
+  （`remark` / `reason` 是管理员自撰且本就存在于词表，同可见级别）。`t_moderation_log` 能通过
+  `/api/admin/logs/export` 导出 CSV/JSONL，一旦把词拼进去，整张词表就顺着日志导出流到了运维笔记本上。
+  `wordLen` 是刻意保留的——排查「为什么拦不住」时长度往往是关键线索，而长度不足以还原词条。
+  反证实测：把 `word` 拼进 detail 后，单元 / SQL / HTTP 三层用例同时变红。
+- **审计 `target_type` 是 `SENSITIVE_WORD`**：`ModerationAction#targetTypeOf` 对它做了前缀特判。
+  按「首个下划线」切会得到 `SENSITIVE`——它恰好也塞得进 `VARCHAR(16)`，落库不报错但后台按词库筛选永远查不到。
+- **试词按「配置真值」作答，不用本机内核**：`/test` 现编一台探针内核（静态基线 ∪ 数据库当前启用词条），
+  版本号取数据库版本。理由：本机内核可能落后于库（刚改完词还没对账、实例刚重启、Redis 丢包），
+  用它回答「这段文本会不会被拦」会给出「刚加的违规词显示放行」这种致命误判——而那正是管理员要验证的事。
+  代价是探针要现编译一次自动机（管理员低频调用，可接受）；本机是否已追平看 `/status` 的两个版本号。
+  用例 `dryRunAnswersFromTheDatabaseEvenWhenTheLocalMatcherLags` 把这条钉死，并顺带断言诊断
+  **不改动**生产匹配路径（探针是独立实例）。
+- **试词的分类归因是重新编译**：探针只回答「命中/未命中」，不保留命中的是哪条规则、更不保留分类
+  （分类只存在于库里，不下发）。所以按分类各编译一台临时自动机分别试（最多 6 次）。
+  静态基线的命中不参与归因——静态词条没有分类，不臆造一个 `STATIC` 伪分类，因此
+  `hit=true` 且 `matchedCategories=[]` 是合法组合（命中来自环境变量基线）。
+- **批量导入的三档计数**：`submitted = imported + skipped + 批内重复`。批内重复（同一批里的大小写 / 全半角变体）
+  被归一化去重吃掉，既不计入 `imported` 也不计入 `skipped`——它不是「库里已有」，而是「这一批自己重复了」。
+- **`meta` 缺行时自愈**：非迁移路径部署时版本按 0 处理，首次写走 `insertVersion(1)`；
+  快照在「版本表缺行」时一律返回全量 `changed=true`，因为无法证明「无变化」。
+- **`/status` 的 `redisSyncEnabled` 看实现不看配置**：判定依据是「发布器实际装配成了哪个实现」。
+  配置写着 `stellar.redis.enabled=true` 但客户端类缺失时会降级成 Noop，那时必须如实说「没走 Redis」。
+- **网关必须显式加路由**：网关没有 `/api/**` 兜底，不写就是直接 404。已在 `stellar-governance-route`
+  追加 `/api/admin/sensitive-words` 与 `/api/admin/sensitive-words/**`，并在 `GatewayCorsDedupeAndPathMatrixTest`
+  里补了 10 条正向路径与 2 条负向断言（`/internal/sensitive-words/snapshot` **不得**被公开路由匹配）。
+
+> 阶段三**仍不接业务服务**：`content` / `notification` / `identity` 还没有 Feign Supplier，
+> 也没有 `identity` 的 `SensitiveContentGuard`。因此后台改词的即时效果只体现在治理端自己的 `/test` 与
+> `/status`。这一层由阶段四补齐（见下一节）。
+
+### 动态敏感词词库（阶段四：全业务消费端接入与身份域防线）
+
+阶段三让词库有了治理入口，阶段四解决「谁来消费」。`content` / `notification` / `identity` 各新增
+**一组薄适配器**（Feign 契约 + SPI 实现 + 子上下文配置），加上身份域三处写入入口的文本防线。
+**`common-core` / `common-web` 一行未改**（阶段二的引擎早已就绪，注册 Bean 即激活）；
+`common-api` 只加了两个路径常量。
+
+#### 接入形态（三个服务完全同构）
+
+| 文件 | 职责 |
+|---|---|
+| `client/GovernanceSensitiveWordFeignApi` | `@FeignClient(name = "stellar-governance", path = SensitiveWordConstants.SNAPSHOT_PATH)`，每服务独立 `contextId` |
+| `client/FeignSensitiveWordSnapshotSupplier` | `@Component` 实现 `SensitiveWordSnapshotSupplier`，`api.snapshot(currentVersion)` → `Optional.ofNullable(data)` |
+| `client` / `config` 下的 `SensitiveWordFeignSupportConfig` | `X-Internal-Token` 拦截器 + `Logger.Level.NONE` + **2s 连接 / 10s 读**超时；不标 `@Configuration`（Feign 子上下文专用） |
+
+- **注册 Supplier 就是「激活」**：协调器用 `ObjectProvider` 运行时解析该类型，在此之前全程惰性
+  （不建线程、不建 Redis 订阅、不发 RPC）。所以「这个服务有没有 Supplier」就是「它是否消费动态词库」
+  的唯一开关，不需要任何额外配置。三个 `*BootstrapSmokeTest` 各加两条断言
+  （`SensitiveWordSnapshotSupplier` 的实现类是 `FeignSensitiveWordSnapshotSupplier`、
+  `SensitiveWordSyncCoordinator#hasSupplier()` 为 true），覆盖的正是这个事实而不是「Bean 能 new 出来」。
+- **超时是 2s / 10s，不是复用既有 Feign 支持类**：`content` / `notification` 的 `UserFeignSupportConfig`
+  用 Feign 默认值（读 60s），`identity` 的 `NotificationFeignSupportConfig` 为慢导出配了 **120s**。
+  两者都大于 30s 对账周期——一次卡住的读请求会让词库收敛停滞两到四轮，与「≤30s 收敛」的承诺直接冲突。
+  快照端点在「版本未变」时只读单行版本表（O(1)），全量时最多 5000 条（约 200KB JSON），10s 是宽松上界。
+- **`Logger.Level.NONE` 是硬要求而不是省事**：快照响应体里有归一化后的**词条明文**，
+  Feign 的 `FULL` 级别会把整段响应打进 DEBUG 日志，等于把整张敏感词表写进磁盘。
+- **适配器刻意极薄**：不重试、不降级、不打日志、**不吞异常**。协调器已统一捕获、限频 WARN、
+  保留旧词库继续拦截并记 `failed` 指标；适配器再 catch 一次只会把「治理服务不可达」变成
+  「拉到了空快照」，而后者会被当成「词库被清空」并**整体清空动态规则**——一次网络抖动就让全站敏感词失效。
+- **路径走契约常量**：`SensitiveWordConstants.SNAPSHOT_PATH` / `SNAPSHOT_AFTER_VERSION_PARAM` 同时被
+  治理端的 `@RequestMapping` 与三个 `@FeignClient#path` 引用。改路径漏改一处时，报错发生在**编译期**
+  而不是联调期的 404。
+
+#### 身份域三处入口（`identity`）
+
+新增 `domain/service/SensitiveContentGuard`，与 `content` / `notification` 的同名类共享同一套对外契约
+（`REJECT_MESSAGE` 逐字一致 + `400/10001`），但多一个 `contains(String...)` 供「不能拒收」的场景使用。
+
+| 入口 | 检查字段 | 策略 | 关键顺序 |
+|---|---|---|---|
+| `AuthService#register` | `username` | **拒绝注册**（`400/10001`） | 排在 `assertRegistrationAllowed` **之后**、`verifyEmailCode` **之前** |
+| `UserServiceImpl#updateMyProfile` | `nickname` / `bio` / `techTags` | **拒绝保存**（`400/10001`） | 排在 `requireUser` 与任何写库动作**之前** |
+| `OAuthAccountProvisioner#provisionNewUser` | GitHub `login` / `name` / `bio` | **软兜底清洗，绝不阻断登录** | 三档降级：用户名换 `gh_<10 位随机>`、昵称退回用户名、简介置 `null` |
+
+- **注册为什么必须在 `verifyEmailCode` 之前**：后者每失败一次都会消耗
+  `max-verify-attempts`（默认 5）里的一次机会。排在它后面，用户会经历「填对验证码 → 被告知用户名含敏感词
+  → 改名 → 再填码」的循环，改几次名字就把码烧光，最后连正确验证码都用不了——而他从头到尾没做错任何事。
+  用例 `sensitiveUsernameIsRejectedBeforeTheEmailCodeIsConsumed` 钉这条（同时断言
+  `verifyEmailCode` / `consumeEmailCode` / `createUser` 全部 `never()`）。
+- **改资料为什么必须早于 `requireUser`**：命中就该拒绝，不该先打一次数据库；更不该等到
+  `userTechTagMapper.delete` 之后才抛——虽然事务会回滚，但那是在用户已付出一次数据库写代价之后。
+  用例同时断言 `selectById` / `updateById` / `delete` 全部 `never()`。
+- **OAuth 为什么是软兜底**：`login` / `name` / `bio` 都是第三方数据，用户自己控制不了。
+  若按注册路径拒收，一个 GitHub 主页简介恰好触发某个词的新用户**将永久无法通过第三方登录**——
+  既不能改 GitHub 资料（他可能根本不知道是哪个词），也没有别的入口能建号。
+  用户名兜底复用 `OAuthUsernameGenerator#fallbackUsername`（`gh_<10 位>`，恒满足 `^[a-z0-9_]{3,20}$`），
+  最多试 8 次取干净值；**8 次全命中仍按最后一次建号**——「不阻断登录」优先于「一定干净」。
+  用户随后自行完善资料时走的是 `updateMyProfile` 的硬拒收路径：主动输入必须干净，第三方数据只做兜底。
+- **`providerUsername` 不做清洗**：`t_user_oauth_account.provider_username` 存的是 GitHub 原始 login，
+  是第三方数据快照、不作为本站展示身份，改写它会破坏绑定核对。
+- **`identity-enabled` 灰度开关**（`stellar.moderation.sensitive-lexicon.identity-enabled`，默认 `true`）：
+  关闭后 `assertClean` 空转、`contains` 恒 `false`。这是**安全降级**而非功能开关，所以关闭时
+  `SensitiveContentGuard` 会在构造期打一条 WARN——静默失效比配置错误更难排查。
+  `IdentityBootstrapSmokeTest` 额外断言该 Bean 的 `isEnabled()` 为 `true`，防止 YAML 被改错。
+
+#### 端到端热更新行为（进程内证明）
+
+`PostServiceImplSensitiveWordHotReloadTest` / `MessageServiceImplSensitiveWordHotReloadTest` 注入
+**真实的** `SensitiveWordMatcher` 与 `SensitiveContentGuard`（其余全 mock），分三步断言：
+
+1. 词库为空 → 请求越过守卫，撞上「守卫之后」的哨兵异常；
+2. `updateDynamicRules([词], v+1)` → 立刻 `400/10001`，且哨兵**没有被走到**（说明拦截发生在守卫处）；
+3. `updateDynamicRules([], v+2)` → 立刻恢复放行。
+
+**`PostServiceImpl` / `MessageServiceImpl` / `SensitiveContentGuard` 的生产代码一行未改**——
+它们仍然只依赖 `SensitiveContentGuard`，变的只是它注入的那个内核单例。这就是「零入侵接入」的定义，
+也是本阶段最重要的证据：任何后续业务入口只要用了 `SensitiveContentGuard`，就自动获得动态词库能力。
 
 ## Redis 的用途与降级
 
@@ -516,9 +936,10 @@ Outbox 参数默认值：`dispatch-interval-ms=2000`、`batch-size=50`、`max-at
 | JWT 即时吊销 | `RedisTokenRevocationStore` | `InMemoryTokenRevocationStore` | `auth:user:min_iat:{userId}`、`auth:jwt:blacklist:{jti}`、`auth:session:revoked:{sessionId}`、`auth:2fa:challenge_used:{jti}` |
 | SSE 跨实例广播 | `RedisSsePushPublisher`（Pub/Sub） | 仅本机连接 | 频道 `stellar:sse:push` |
 | 浏览去重 | `RedisViewDeduper`（`SET NX` + 24h TTL） | `InMemoryViewDeduper` | `view:post:{postId}:{date}:{viewerKey}` |
-| 浏览计数聚合 | `RedisViewCounter`（`INCR` + 脏集合） | `InMemoryViewCounter` | `view:count:post:{postId}`、`view:dirty:post` |
+| 浏览计数聚合 | `RedisViewCounter`（`INCR` + 脏集合） | `InMemoryViewCounter` | `view:{post}:count:{postId}`、`view:{post}:receipt:{postId}`、`view:{post}:lease:{postId}`、`view:{post}:dirty`（问题域对称 `{question}`；同一实体四键同槽位，避免 Cluster `CROSSSLOT`） |
 | 浏览日行缓冲 | `RedisViewDailyBuffer`（`SADD` + 2d TTL） | `InMemoryViewDailyBuffer` | `view:rows:post`、`view:rows:question` |
 | 通用读缓存 | `RedisCacheStore` | `InMemoryCacheStore` | `cache:*`、`cache:version:*`、`rec:*`、`lb:*`、`stats:*`、`board:*`、`tag:*`、`ann:*` |
+| 敏感词热更新广播 | `RedisSensitiveWordSyncPublisher`（Pub/Sub，只发版本号） | `NoopSensitiveWordSyncPublisher`（靠 30s 周期对账收敛） | 频道 `stellar:sensitive-words:reload`；订阅方为 `governance` / `content` / `notification` / `identity` |
 
 普通 JWT 吊销在 Redis 不可用时 fail-open（只影响即时性，token 仍会自然过期）；2FA challenge 消费是唯一
 fail-closed 的路径：存储不可用时按「已使用」处理，禁止挑战令牌重放。
@@ -623,12 +1044,20 @@ fail-closed 的路径：存储不可用时按「已使用」处理，禁止挑�
 4. **撤回类放行**。`unlike` / `unfavorite` / `cancelUpvote` / `cancelDownvote` / `unfollow` / 删除自己的内容
    一律不拦截，否则互黑后用户无法清理历史互动，状态永久卡死。
 
+写操作与全链路拦截点另暴露低基数 Micrometer Counter：`BlockMetrics` 记录 `stellar.block.operations`
+（`action` / `result`）与 `stellar.block.intercepted`（`service` / `scene` / `direction`），标签值均为有限枚举，不写入 userId。
+
 拉黑时会**在同一事务内自动解除双方既有的双向关注关系**并回扣粉丝/关注计数，否则 B 会以「幽灵粉丝」
 形式留在 A 的关注流里（`listFolloweeIds` 走缓存/DB 的关注关系，不受写守卫影响）。
 锁序与 `FollowServiceImpl.follow/unfollow`、`FollowCleanupParticipant` 共用「按用户 ID 升序锁定 `t_user` 行」，
 因此「A 拉黑 B」与「B 关注 A」在数据库层完全串行化，不可能同时提交出「已拉黑」且「仍互关」的矛盾状态。
 取关前的重查必须是 `selectPairForUpdate` 当前读：`block()` 里的 `isBlocked` 是一次普通一致性读，
 RR 下它一执行就确定了事务快照，随后的普通 SELECT 会沿用同一快照，漏掉「快照建立后刚提交的并发关注」。
+
+拉黑成功后在同一事务内发布 `UserBlockedEvent`，由 identity 的 Outbox 转发为 `NOTIFICATION_EVENT`
+（`USER_BLOCKED`）。notification 消费端异步将双方之间历史未读社交通知置为已读（写入 `read_at`），
+保留治理 / 安全 / 徽章通知与历史摘要、不做物理删除；随后通过 `AfterCommitExecutor` 推送最新
+`unread` SSE 角标（`{"count": ...}`）。
 
 治理通道**绝对豁免**：举报（`ReportServiceImpl`）、审核队列、后台处置不受拉黑影响。
 `NotificationServiceImpl.persist` 对 `BLOCK_EXEMPT_TYPES` 跳过拉黑过滤，该名单含两类：
@@ -643,24 +1072,39 @@ RR 下它一执行就确定了事务快照，随后的普通 SELECT 会沿用同
 `BADGE_EARNED` 在偏好里映射为 `SwitchKey.BADGE`，用户可以关闭，却依然豁免拉黑。两处判据不同
 （这里判「是否属于用户间社交互动」，那里判「是否有独立开关」），改动任一处都必须分别复核，不能互相推导。
 
-**尚未实现（P1）**：个人主页与 `by-username`、粉丝/关注列表、声望、徽章墙、全站搜索与联想、推荐流、
-内容列表与评论区、收藏夹的**读路径隔离**。这些路径目前仍按原样返回，被拉黑方在登录态下仍可读取对方的
-公开主页与作品；`GET /api/users/{id}` 只回一个 `blocked` 布尔供前端提示。
-本轮也未引入 `BlockCache`、拉黑人数上限与频控、`V42` 索引迁移与主从延迟防护。
+**已实现（P1 读路径隔离全量收口）**：个人主页与 `by-username` 在登录态下按双向拉黑关系隔离——
+发起方看到脱敏壳页，被拉黑方访问返回 403；粉丝/关注列表、声望与徽章墙、全站搜索与联想、
+个性化推荐流与相关推荐、帖子/问题/回答列表、三类评论区（顶级评论、预览回复、回复分页与
+`replyCount`）以及我的收藏夹均已接入 `UserFacade.listBlockedRelationIds` 过滤。内容列表在
+`authorId` 精确查询命中互黑作者时直接返回空页；评论区在父评论作者被屏蔽时短路返回空页，
+不泄漏孤儿回复。`SearchMapper` / `RecommendationMapper` 不再直连 `t_user_block`，跨域读取仅限
+identity `t_user`。
 
-**存量脏数据**（不进 Flyway，需人工执行）：上线前可能已存在同时出现在 `t_user_block` 与 `t_user_follow`
-的关系行。排查与清洗按批执行，最后重算计数：
+匿名边界保持不变：`viewerId == null` 的游客不查询拉黑关系，公开内容仍按原样可读。
+基础设施已全量落地：`BlockCache`、`UserBlock.MAX_BLOCKED = 500`、`BlockRateLimiter`（30 次/分）、
+`V42` 索引迁移，以及 `BlockPrimaryReader`（`readOnly = false` 回源主库，规避主从延迟）。
+
+**存量脏数据**（不进 Flyway，需人工执行；完整可执行脚本见
+`backend/ops/cleanup_block_follow_dirty_data.sql`）：上线前可能已存在同时出现在 `t_user_block` 与
+`t_user_follow` 的关系行。排查与清洗按批执行，最后重算计数：
 
 ```sql
--- 1) 排查：既是拉黑关系又互关的行
-SELECT f.follower_id, f.followee_id FROM t_user_follow f
+-- 1) 排查：既是拉黑关系又互关的行（先记录 id 与受影响用户 ID 集合）
+SELECT f.id, f.follower_id, f.followee_id FROM t_user_follow f
 JOIN t_user_block b
   ON (b.blocker_id = f.follower_id AND b.blocked_id = f.followee_id)
    OR (b.blocker_id = f.followee_id AND b.blocked_id = f.follower_id)
 LIMIT 1000;
 
--- 2) 分批删除（把上一步的 id 列表带入，或按同样 JOIN 条件 DELETE ... LIMIT 1000 循环）
--- 3) 计数对账：受影响用户的粉丝/关注数按实际行数重算
+-- 2) 分批删除：MySQL 8.0 不支持 DELETE ... JOIN ... LIMIT，改用单表 DELETE + EXISTS，
+--    每批 1000 行，循环至 affected rows = 0
+DELETE FROM t_user_follow
+WHERE EXISTS (SELECT 1 FROM t_user_block b
+              WHERE (b.blocker_id = t_user_follow.follower_id AND b.blocked_id = t_user_follow.followee_id)
+                 OR (b.blocker_id = t_user_follow.followee_id AND b.blocked_id = t_user_follow.follower_id))
+LIMIT 1000;
+
+-- 3) 计数对账：按第 1 步记录的受影响用户 ID 集合重算粉丝/关注数
 UPDATE t_user u SET
   u.follower_count  = (SELECT COUNT(*) FROM t_user_follow f WHERE f.followee_id = u.id),
   u.following_count = (SELECT COUNT(*) FROM t_user_follow f WHERE f.follower_id = u.id)
@@ -668,17 +1112,22 @@ WHERE u.id IN (<受影响用户 ID>);
 ```
 
 清理完成前，这些用户仍会通过关注流看到对方动态（写路径已保证不再新增）。
+`UserSnapshotCache` 的 `cache:user:followees:{userId}`、`cache:user:snapshot:{userId}`、
+`cache:user:brief:{userId}` TTL 为 5–10 分钟；需立即生效时清理对应 Redis 键，否则等待 TTL 自然过期。
+
+历史私信不受清理影响：拉黑仅拦截新的私信发送与建会话，双方既有的历史会话与历史消息仍保留
+只读查看、标已读与举报举证能力。
 
 ### 重计算：七处读缓存
 
 | 页面 | TTL | Key | 失效方式 |
 |---|---|---|---|
 | 推荐流 | 2 分钟 | `rec:feed:v{version}:{viewerId}` | 帖子发布/编辑/隐藏/删除/审核通过、标签关系变化后 bump；按完整排序结果缓存，分页时切片 |
-| 相关推荐 | 10 分钟 | `rec:related:v{version}:{postId}` | 帖子可见性/标签变化后 bump；缓存 Top 10，按 `limit` 切片 |
+| 相关推荐 | 10 分钟 | `rec:related:v{version}:{postId}` | 帖子可见性或标签变化后更新缓存版本。共享排序候选池，读取后按当前用户的双向拉黑关系过滤，再应用 `limit`。 |
 | 排行榜 | 1 分钟 | `lb:{type}:{limit}` | TTL |
 | 运营统计看板（7 个接口） | 1–5 分钟 | `stats:overview` / `stats:trend:{days}` / `stats:qa` / `stats:moderation` / `stats:mail` / `stats:account` / `stats:engagement` | TTL |
 | 板块列表 | 10 分钟 | `board:active` | 板块增改后主动 `evict` |
-| 热门标签 | 10 分钟 | `tag:hot:v{version}:{limit}:{keyword}` | 标签创建/改名/合并/删除、帖子/问题计数变化后 bump |
+| 热门标签 | 10 分钟 | `tag:hot:v{version}:{limit}:{keyword}` | 标签新建/改名/启停/别名增删/合并/删除、帖子/问题计数变化后 bump |
 | 公告列表 | 5 分钟 | `ann:published:v{version}:{page}:{pageSize}` / `ann:latest:v{version}:{limit}` | 公告创建/编辑/发布/归档/删除后 bump（空页不缓存） |
 
 通用实现在 `common-web` 的 `com.stellarloft.common.cache`：`CacheStore`（接口）→ `RedisCacheStore` /
@@ -697,10 +1146,10 @@ mvn -B clean verify
 .\mvnw.cmd -B clean verify
 ```
 
-当前结果（编译目标 Java 17，Maven `JAVA_HOME` JDK 21）：13 个 Maven 模块全部构建通过，**1021 个用例全绿**
-（206 个测试类，0 失败 / 0 错误 / 0 跳过；common 224：core 41 / api 15 / web 111 / security 57；
-services 667：mail 62 / identity 216 / content 241 / governance 53 / notification 95；
-gateway 130）。
+当前结果（编译目标 Java 17，Maven `JAVA_HOME` JDK 21）：13 个 Maven 模块全部构建通过，**1843 个用例全绿**
+（292 个测试类，0 失败 / 0 错误 / 0 跳过；common 323：core 70 / api 48 / web 148 / security 57；
+services 1356：mail 69 / identity 390 / content 463 / governance 249 / notification 185；
+gateway 164）。
 
 ## 跨服务契约
 
@@ -758,6 +1207,12 @@ gateway 130）。
 
 敏感词 Bean（`SensitiveWordMatcher`）由 `common-web` 的 `SensitiveWordMatcherConfiguration` 注册，
 5 个 Web 服务随 `common-web` 依赖自动获得；读取 `stellar.moderation.sensitive-words`，留空即 0 词放行。
+动态词库的热更新引擎（`SensitiveLexiconConfiguration`）同样随依赖自动装配，但**是否真的去拉词库取决于该服务
+有没有注册 `SensitiveWordSnapshotSupplier` Bean**：不注册就是纯静态词表，不建线程、不建 Redis 订阅、不发 RPC。
+目前 **4 个服务**注册了：`governance-service` 自己实现
+（`SensitiveWordService extends SensitiveWordSnapshotSupplier`，因为治理端既是词库的写入方也要喂本机内核），
+`content` / `notification` / `identity` 各有一个 `FeignSensitiveWordSnapshotSupplier`（阶段四）。
+`mail-service` 没有注册——它不接收用户文本，保持纯静态词表、引擎全程惰性。
 只需要契约 DTO 的消费者（如网关）只依赖 `common-api`；需要 Markdown 摘要、图片魔数等纯工具的服务再显式声明 `common-core`（公共模块只声明自己真正使用的依赖，不做“全家桶”转递）。
 
 ## 与参考结构的差异

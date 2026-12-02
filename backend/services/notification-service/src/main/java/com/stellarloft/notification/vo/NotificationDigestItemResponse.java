@@ -19,5 +19,7 @@ public record NotificationDigestItemResponse(
         @Schema(description = "定位回答 ID", nullable = true) Long answerId,
         @Schema(description = "定位回答评论 ID", nullable = true) Long answerCommentId,
         @Schema(description = "定位问题评论 ID", nullable = true) Long questionCommentId,
-        @Schema(description = "该分组最近一条通知时间") LocalDateTime latestAt) {
+        @Schema(description = "该分组最近一条通知时间") LocalDateTime latestAt,
+        @Schema(description = "后端权威计算的分组样本站内相对跳转路径；每条分组快照仅代表窗口内最新一条未读样本通知的定位目标，"
+                + "老快照行缺失 ID 时按剩余字段降级", nullable = true) String targetPath) {
 }

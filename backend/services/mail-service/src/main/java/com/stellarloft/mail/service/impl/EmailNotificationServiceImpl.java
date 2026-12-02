@@ -155,7 +155,8 @@ public class EmailNotificationServiceImpl implements EmailNotificationService {
         MailTemplates.RenderedMail rendered = MailTemplates.digest(
                 user.displayNickname(), trigger.frequencyLabel(), trigger.periodStart(), trigger.periodEnd(),
                 trigger.notificationCount(), trigger.actorCount(), trigger.groupCount(),
-                trigger.groups(), link, unsubscribeUrl, properties.getBaseUrl() + "/settings/email");
+                trigger.groups(), link, unsubscribeUrl, properties.getBaseUrl() + "/settings/email",
+                properties.getBaseUrl());
 
         try {
             EmailOutbox row = build(trigger.recipientId(), user.getEmail(), MailCategory.DIGEST,

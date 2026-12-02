@@ -3,6 +3,7 @@ package com.stellarloft.notification.controller;
 import com.stellarloft.common.api.ApiResponse;
 import com.stellarloft.common.api.PageResult;
 import com.stellarloft.notification.service.ConversationDetail;
+import com.stellarloft.notification.vo.ConversationHideResponse;
 import com.stellarloft.notification.vo.ConversationItem;
 import com.stellarloft.notification.vo.ConversationReadResponse;
 import com.stellarloft.notification.dto.MessageSendRequest;
@@ -20,6 +21,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.validation.annotation.Validated;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -31,7 +33,7 @@ import org.springframework.web.bind.annotation.RestController;
 /**
  * 私信会话接口（全部需登录；会话与消息只对两位参与者可见，非参与者一律 404）。
  */
-@Tag(name = "私信会话", description = "会话列表 / 会话详情（游标分页）/ 发送消息 / 标记已读")
+@Tag(name = "私信会话", description = "会话列表 / 会话详情（游标分页）/ 发送消息 / 标记已读 / 隐藏会话")
 @Validated
 @RestController
 @RequestMapping("/api/conversations")
@@ -40,7 +42,9 @@ public class ConversationController {
 
     private final MessageService messageService;
 
-    @Operation(summary = "我的会话列表", description = "需登录；按最后消息时间倒序；unreadCount 直接读计数器")
+    @Operation(summary = "我的会话列表",
+            description = "需登录；按本侧有效末条时间倒序（单向删末条后回退上一条可见摘要）；"
+                    + "已被本侧隐藏的会话不返回；unreadCount 直接读计数器")
     @GetMapping
     public ApiResponse<PageResult<ConversationItem>> list(
             @AuthenticationPrincipal AuthPrincipal currentUser,
@@ -98,5 +102,18 @@ public class ConversationController {
             @PathVariable("id") @Positive(message = "会话 ID 不合法") Long id,
             @AuthenticationPrincipal AuthPrincipal currentUser) {
         return ApiResponse.ok(messageService.markRead(currentUser.userId(), id));
+    }
+
+    @Operation(summary = "隐藏会话（仅对自己生效）",
+            description = "需登录；clearHistory=true（默认）同时推进清屏水位（老历史对本人永久隐藏）；"
+                    + "两种模式均清零我方本会话未读并推送 message_unread SSE 帧（仅推给操作者）；"
+                    + "对方发新消息或本人再次发送时自动重新浮出，但清屏水位保留、老历史不回潮；"
+                    + "拉黑状态不拦截隐藏；非参与者或不存在 404/20004")
+    @DeleteMapping("/{id}")
+    public ApiResponse<ConversationHideResponse> hide(
+            @PathVariable("id") @Positive(message = "会话 ID 不合法") Long id,
+            @AuthenticationPrincipal AuthPrincipal currentUser,
+            @RequestParam(name = "clearHistory", defaultValue = "true") boolean clearHistory) {
+        return ApiResponse.ok(messageService.hideConversation(currentUser.userId(), id, clearHistory));
     }
 }

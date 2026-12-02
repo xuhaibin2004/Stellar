@@ -3,15 +3,17 @@ package com.stellarloft.identity.service;
 import com.stellarloft.common.redis.RedisLeaseLock;
 import com.stellarloft.identity.map.LoginAuditMapper;
 import com.stellarloft.identity.map.UserTokenMapper;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
+import java.time.Clock;
 import java.time.Duration;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.function.BiFunction;
 
 /**
@@ -19,7 +21,6 @@ import java.util.function.BiFunction;
  */
 @Slf4j
 @Component
-@RequiredArgsConstructor
 public class IdentityDataCleanupJob {
 
     private static final String LOCK_KEY = "stellar:identity:data-cleanup:lock";
@@ -27,6 +28,21 @@ public class IdentityDataCleanupJob {
     private final UserTokenMapper userTokenMapper;
     private final LoginAuditMapper loginAuditMapper;
     private final ObjectProvider<RedisLeaseLock> leaseLockProvider;
+    private final Clock clock;
+
+    @Autowired
+    public IdentityDataCleanupJob(UserTokenMapper userTokenMapper, LoginAuditMapper loginAuditMapper,
+                                  ObjectProvider<RedisLeaseLock> leaseLockProvider) {
+        this(userTokenMapper, loginAuditMapper, leaseLockProvider, Clock.system(ZoneId.of("Asia/Shanghai")));
+    }
+
+    IdentityDataCleanupJob(UserTokenMapper userTokenMapper, LoginAuditMapper loginAuditMapper,
+                           ObjectProvider<RedisLeaseLock> leaseLockProvider, Clock clock) {
+        this.userTokenMapper = userTokenMapper;
+        this.loginAuditMapper = loginAuditMapper;
+        this.leaseLockProvider = leaseLockProvider;
+        this.clock = clock;
+    }
 
     /** 令牌保留天数：过期/吊销后再留几天便于排查「为什么被踢」 */
     @Value("${stellar.token-cleanup.retention-days:7}")
@@ -64,7 +80,7 @@ public class IdentityDataCleanupJob {
             return;
         }
 
-        LocalDateTime now = LocalDateTime.now();
+        LocalDateTime now = LocalDateTime.now(clock);
         try (lease) {
             try {
                 int expired = deleteBatches(now.minusDays(tokenRetentionDays),

@@ -145,7 +145,7 @@ public class InternalMailController {
     @PostMapping("/digests")
     public ApiResponse<Void> enqueueDigest(@Valid @RequestBody InternalDigestMailTriggerRequest request) {
         List<DigestMailGroup> groups = request.groups().stream()
-                .map(item -> new DigestMailGroup(item.label(), item.count(), item.sampleContent()))
+                .map(item -> new DigestMailGroup(item.label(), item.count(), item.sampleContent(), item.linkPath()))
                 .toList();
         emailNotificationService.enqueueDigest(new DigestMailTrigger(
                 request.recipientId(), request.digestId(), request.notificationId(),

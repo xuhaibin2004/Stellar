@@ -1,6 +1,7 @@
 package com.stellarloft.content.support.view;
 
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.data.redis.core.SetOperations;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.RedisScript;
@@ -54,16 +55,24 @@ class RedisViewCounterTest {
         assertThat(claimed).containsOnlyKeys(202L);
         assertThat(claimed.get(202L)).isEqualTo(new ViewCountDelta(202L, 9L, "receipt-202"));
         verify(setOps).remove(ViewKeys.DIRTY_QUESTIONS, "bad-id");
+        ArgumentCaptor<String> nowArg = ArgumentCaptor.forClass(String.class);
+        ArgumentCaptor<String> leaseArg = ArgumentCaptor.forClass(String.class);
         verify(redis).execute(any(RedisScript.class),
                 eq(List.of(ViewKeys.questionCountKey(202L), ViewKeys.questionReceiptKey(202L),
                         ViewKeys.questionLeaseKey(202L), ViewKeys.DIRTY_QUESTIONS)),
                 anyString(), eq(Long.toString(ViewKeys.COUNT_TTL.toMillis())), eq("202"),
-                anyString(), eq(Long.toString(ViewKeys.VIEW_LEASE.toMillis())));
+                nowArg.capture(), leaseArg.capture());
         verify(redis).execute(any(RedisScript.class),
                 eq(List.of(ViewKeys.questionCountKey(303L), ViewKeys.questionReceiptKey(303L),
                         ViewKeys.questionLeaseKey(303L), ViewKeys.DIRTY_QUESTIONS)),
                 anyString(), eq(Long.toString(ViewKeys.COUNT_TTL.toMillis())), eq("303"),
-                anyString(), eq(Long.toString(ViewKeys.VIEW_LEASE.toMillis())));
+                anyString(), anyString());
+
+        // 租约键必须写「到期时间戳」：leaseUntil = now + leaseMs，而不是 now
+        long now = Long.parseLong(nowArg.getValue());
+        long leaseUntil = Long.parseLong(leaseArg.getValue());
+        assertThat(leaseUntil).isEqualTo(now + ViewKeys.VIEW_LEASE.toMillis());
+        assertThat(leaseUntil).isGreaterThan(now);
     }
 
     @Test
@@ -141,20 +150,126 @@ class RedisViewCounterTest {
                 eq("receipt"), eq("7"), eq(Long.toString(ViewKeys.COUNT_TTL.toMillis())));
     }
 
+    /**
+     * P0-1a 回归：续租必须传 {@code [receiptKey, leaseKey]} 两个键。
+     *
+     * <p>原实现只传 leaseKey，脚本里的 {@code GET KEYS[1]} 读不到 receipt → 恒返回 0 →
+     * {@code ViewFlushJob} 100% 丢弃待回刷增量。这里同时锁住键顺序与 {@code leaseUntil > now}。
+     */
     @Test
     @SuppressWarnings("unchecked")
-    void renewExtendsOnlyMatchingReceiptLease() {
+    void renewPassesReceiptAndLeaseKeysInScriptOrder() {
         StringRedisTemplate redis = mock(StringRedisTemplate.class);
         when(redis.execute(any(RedisScript.class), anyList(), any(Object[].class))).thenReturn(1L, 0L);
         RedisViewCounter counter = new RedisViewCounter(redis);
 
+        long before = System.currentTimeMillis();
         assertThat(counter.renewQuestion("receipt-q", 9L)).isTrue();
+        long after = System.currentTimeMillis();
         assertThat(counter.renewQuestion("stale", 9L)).isFalse();
 
-        verify(redis).execute(any(RedisScript.class), eq(List.of(ViewKeys.questionLeaseKey(9L))),
-                eq("receipt-q"), anyString(), eq(Long.toString(ViewKeys.VIEW_LEASE.toMillis())));
-        verify(redis).execute(any(RedisScript.class), eq(List.of(ViewKeys.questionLeaseKey(9L))),
-                eq("stale"), anyString(), eq(Long.toString(ViewKeys.VIEW_LEASE.toMillis())));
+        ArgumentCaptor<String> leaseArg = ArgumentCaptor.forClass(String.class);
+        ArgumentCaptor<String> leaseTtlArg = ArgumentCaptor.forClass(String.class);
+        ArgumentCaptor<String> receiptTtlArg = ArgumentCaptor.forClass(String.class);
+        verify(redis).execute(any(RedisScript.class),
+                eq(List.of(ViewKeys.questionReceiptKey(9L), ViewKeys.questionLeaseKey(9L))),
+                eq("receipt-q"), leaseArg.capture(), leaseTtlArg.capture(), receiptTtlArg.capture());
+        verify(redis).execute(any(RedisScript.class),
+                eq(List.of(ViewKeys.questionReceiptKey(9L), ViewKeys.questionLeaseKey(9L))),
+                eq("stale"), anyString(), anyString(), anyString());
+
+        assertThat(leaseTtlArg.getValue()).isEqualTo(Long.toString(ViewKeys.VIEW_LEASE.toMillis()));
+        // receipt 的 PEXPIRE 必须刷新，防止极端情况下 receipt 先于租约过期
+        assertThat(receiptTtlArg.getValue()).isEqualTo(Long.toString(ViewKeys.COUNT_TTL.toMillis()));
+        long leaseUntil = Long.parseLong(leaseArg.getValue());
+        assertThat(leaseUntil).isBetween(before + ViewKeys.VIEW_LEASE.toMillis(),
+                after + ViewKeys.VIEW_LEASE.toMillis());
+    }
+
+    /**
+     * P0-1b 回归：租约时间线的数值语义。
+     *
+     * <p>{@code CLAIM_LUA} 的守卫是 {@code if lease and tonumber(lease) > now then return ''}，
+     * 因此「租约期内被阻断、过期后可接管」等价于 {@code leaseUntil > now} 在窗口内为真、到期后为假。
+     * 这里用真实调用产出的时间戳验证该判定，而不是用 Mock 反向锁死参数。
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void claimedLeaseBlocksTakeoverUntilExpiryThenAllowsTakeover() {
+        StringRedisTemplate redis = mock(StringRedisTemplate.class);
+        SetOperations<String, String> setOps = mock(SetOperations.class);
+        when(redis.opsForSet()).thenReturn(setOps);
+        when(setOps.members(ViewKeys.DIRTY_POSTS)).thenReturn(Set.of("7"));
+        when(redis.execute(any(RedisScript.class), anyList(), any(Object[].class)))
+                .thenReturn("token-a|5");
+
+        RedisViewCounter counter = new RedisViewCounter(redis);
+        counter.claimPostCounts(1);
+
+        ArgumentCaptor<String> nowArg = ArgumentCaptor.forClass(String.class);
+        ArgumentCaptor<String> leaseArg = ArgumentCaptor.forClass(String.class);
+        verify(redis).execute(any(RedisScript.class), anyList(), anyString(), anyString(),
+                anyString(), nowArg.capture(), leaseArg.capture());
+
+        long claimNow = Long.parseLong(nowArg.getValue());
+        long leaseUntil = Long.parseLong(leaseArg.getValue());
+        long leaseMs = ViewKeys.VIEW_LEASE.toMillis();
+
+        assertThat(isLeaseHeld(leaseUntil, claimNow)).isTrue();
+        assertThat(isLeaseHeld(leaseUntil, claimNow + leaseMs - 1)).isTrue();
+        assertThat(isLeaseHeld(leaseUntil, claimNow + leaseMs)).isFalse();
+        assertThat(isLeaseHeld(leaseUntil, claimNow + leaseMs + 1)).isFalse();
+    }
+
+    /** 镜像 CLAIM_LUA 的租约守卫：{@code lease and tonumber(lease) > now} */
+    private static boolean isLeaseHeld(long leaseUntil, long now) {
+        return leaseUntil > now;
+    }
+
+    /**
+     * P0-1c 回归：同一实体的 count / receipt / lease / dirty 四个键必须同槽位。
+     *
+     * <p>Redis Cluster 用第一个 {@code {...}} 作为 hash tag 决定槽位，四键 hash tag 不一致时
+     * 多 Key Lua 脚本直接报 {@code CROSSSLOT}。
+     */
+    @Test
+    void postKeysShareOneClusterHashTag() {
+        String tag = hashTagOf(ViewKeys.postCountKey(42L));
+
+        assertThat(tag).isEqualTo("post");
+        assertThat(List.of(ViewKeys.postReceiptKey(42L), ViewKeys.postLeaseKey(42L),
+                ViewKeys.DIRTY_POSTS))
+                .allSatisfy(key -> assertThat(hashTagOf(key)).isEqualTo(tag));
+    }
+
+    @Test
+    void questionKeysShareOneClusterHashTag() {
+        String tag = hashTagOf(ViewKeys.questionCountKey(42L));
+
+        assertThat(tag).isEqualTo("question");
+        assertThat(List.of(ViewKeys.questionReceiptKey(42L), ViewKeys.questionLeaseKey(42L),
+                ViewKeys.DIRTY_QUESTIONS))
+                .allSatisfy(key -> assertThat(hashTagOf(key)).isEqualTo(tag));
+    }
+
+    @Test
+    void keyLayoutIsPinnedToHashTaggedNames() {
+        assertThat(ViewKeys.DIRTY_POSTS).isEqualTo("view:{post}:dirty");
+        assertThat(ViewKeys.DIRTY_QUESTIONS).isEqualTo("view:{question}:dirty");
+        assertThat(ViewKeys.postCountKey(42L)).isEqualTo("view:{post}:count:42");
+        assertThat(ViewKeys.postReceiptKey(42L)).isEqualTo("view:{post}:receipt:42");
+        assertThat(ViewKeys.postLeaseKey(42L)).isEqualTo("view:{post}:lease:42");
+        assertThat(ViewKeys.questionCountKey(42L)).isEqualTo("view:{question}:count:42");
+        assertThat(ViewKeys.questionReceiptKey(42L)).isEqualTo("view:{question}:receipt:42");
+        assertThat(ViewKeys.questionLeaseKey(42L)).isEqualTo("view:{question}:lease:42");
+    }
+
+    private static String hashTagOf(String key) {
+        int open = key.indexOf('{');
+        int close = open < 0 ? -1 : key.indexOf('}', open + 1);
+        assertThat(open).as("key 必须带 {hash_tag}: %s", key).isGreaterThanOrEqualTo(0);
+        assertThat(close).as("key 的 {hash_tag} 必须闭合: %s", key).isGreaterThan(open + 1);
+        return key.substring(open + 1, close);
     }
 
     @Test

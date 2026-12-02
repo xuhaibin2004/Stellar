@@ -3,6 +3,7 @@ package com.stellarloft.notification.converter;
 import com.stellarloft.notification.domain.service.DigestFrequency;
 import com.stellarloft.notification.domain.service.DigestGroupKey;
 import com.stellarloft.notification.entity.NotificationDigest;
+import com.stellarloft.notification.map.NotificationEmailMapper;
 import com.stellarloft.notification.entity.NotificationDigestItem;
 import com.stellarloft.notification.entity.NotificationDigestSetting;
 import com.stellarloft.notification.vo.NotificationDigestDetailResponse;
@@ -57,6 +58,7 @@ public final class NotificationDigestConverter {
         return new NotificationDigestItemResponse(
                 key.name(), key.label(), item.getItemCount(), item.getSampleContent(), item.getActorId(),
                 item.getPostId(), item.getCommentId(), item.getQuestionId(), item.getAnswerId(),
-                item.getAnswerCommentId(), item.getQuestionCommentId(), item.getLatestAt());
+                item.getAnswerCommentId(), item.getQuestionCommentId(), item.getLatestAt(),
+                NotificationEmailMapper.linkPathOf(item));
     }
 }

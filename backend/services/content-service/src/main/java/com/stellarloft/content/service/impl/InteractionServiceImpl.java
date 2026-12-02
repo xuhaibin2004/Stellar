@@ -25,12 +25,13 @@ import com.stellarloft.content.service.InteractionService;
 import com.stellarloft.content.support.ContentBlockGuard;
 import com.stellarloft.content.client.UserFacade;
 import com.stellarloft.content.listener.UserInteractionSyncEvent;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 
 import java.util.List;
 
@@ -43,7 +44,6 @@ import java.util.List;
  */
 @Slf4j
 @Service
-@RequiredArgsConstructor
 public class InteractionServiceImpl implements InteractionService {
 
     private final PostLikeMapper postLikeMapper;
@@ -55,6 +55,21 @@ public class InteractionServiceImpl implements InteractionService {
     private final TransactionTemplate transactionTemplate;
     /** 拉黑扩域（P0）：点赞 / 收藏前的双向拦截，fail-closed */
     private final ContentBlockGuard contentBlockGuard;
+
+    public InteractionServiceImpl(PostLikeMapper postLikeMapper, PostFavoriteMapper postFavoriteMapper,
+                                  FavoritePostQueryMapper favoritePostQueryMapper, PostService postService,
+                                  UserFacade userService, ApplicationEventPublisher eventPublisher,
+                                  PlatformTransactionManager transactionManager, ContentBlockGuard contentBlockGuard) {
+        this.postLikeMapper = postLikeMapper;
+        this.postFavoriteMapper = postFavoriteMapper;
+        this.favoritePostQueryMapper = favoritePostQueryMapper;
+        this.postService = postService;
+        this.userService = userService;
+        this.eventPublisher = eventPublisher;
+        this.contentBlockGuard = contentBlockGuard;
+        this.transactionTemplate = new TransactionTemplate(transactionManager);
+        this.transactionTemplate.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
+    }
 
     @Override
     public LikeToggleResponse like(Long postId, Long userId) {
@@ -162,8 +177,10 @@ public class InteractionServiceImpl implements InteractionService {
     @Override
     public PageResult<PostListItemResponse> pageMyFavorites(Long userId, int page, int pageSize) {
         userService.requireActiveUser(userId);
+        List<Long> blockedIds = userService.listBlockedRelationIds(userId);
         // 只读联表 SQL 内完成分页与总数（收藏关系在 interaction，帖子字段仍由 content 组装）
-        IPage<Long> idPage = favoritePostQueryMapper.selectFavoritePostIds(new Page<>(page, pageSize), userId);
+        IPage<Long> idPage = favoritePostQueryMapper.selectFavoritePostIds(
+                new Page<>(page, pageSize), userId, blockedIds);
         List<PostListItemResponse> items = postService.listItemsByIds(idPage.getRecords());
         return new PageResult<>(items, (int) idPage.getTotal(), (int) idPage.getCurrent(), (int) idPage.getSize());
     }

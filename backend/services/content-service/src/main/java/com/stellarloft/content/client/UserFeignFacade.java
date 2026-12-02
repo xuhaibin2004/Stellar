@@ -120,6 +120,18 @@ public class UserFeignFacade implements UserFacade {
                 () -> unwrap("findBlockedPairs", null, () -> api.findBlockedPairs(valid)), Set.of());
     }
 
+    @Override
+    public List<Long> listBlockedRelationIds(Long viewerId) {
+        if (viewerId == null) {
+            // 游客视角零开销：不发 RPC，也不参与任何缓存
+            return List.of();
+        }
+        return readOr("listBlockedRelationIds", viewerId,
+                () -> unwrap("listBlockedRelationIds", viewerId,
+                        () -> api.listBlockedRelationIds(viewerId)),
+                List.of());
+    }
+
     /** 去掉 null 与半空 Pair 并去重；空结果由调用方短路，不发起 RPC */
     private static List<BlockPair> normalizePairs(Collection<BlockPair> pairs) {
         if (pairs == null || pairs.isEmpty()) {

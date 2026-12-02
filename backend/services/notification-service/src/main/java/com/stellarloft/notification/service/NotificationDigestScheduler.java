@@ -105,7 +105,7 @@ public class NotificationDigestScheduler {
         return value;
     }
 
-    @Scheduled(cron = "${stellar.notification.digest.cron:0 5 * * * *}", zone = "Asia/Shanghai")
+    @Scheduled(cron = "${stellar.notification.digest.cron:0 */5 * * * *}", zone = "Asia/Shanghai")
     public void scheduledTick() {
         tick(LocalDateTime.now(clock));
     }
@@ -199,6 +199,9 @@ public class NotificationDigestScheduler {
                     period, processed, generated, wrapped);
         } else {
             updateBacklog(now, period, afterUserId, exhausted);
+            if (scheduleMapper.yieldLease(period, leaseOwner, LocalDateTime.now(clock)) == 1) {
+                setScheduleState("IDLE");
+            }
             log.info("通知摘要调度达到单 tick 上限: period={}, processed={}, generated={}",
                     period, processed, generated);
         }

@@ -2,14 +2,29 @@ package com.stellarloft.gateway;
 
 import com.alibaba.cloud.sentinel.datasource.converter.JsonConverter;
 import com.alibaba.csp.sentinel.adapter.gateway.common.api.ApiDefinition;
+import com.alibaba.csp.sentinel.adapter.gateway.common.api.ApiPathPredicateItem;
+import com.alibaba.csp.sentinel.adapter.gateway.common.api.ApiPredicateGroupItem;
+import com.alibaba.csp.sentinel.adapter.gateway.common.api.ApiPredicateItem;
+import com.alibaba.csp.sentinel.adapter.gateway.sc.MethodAwareSentinelGatewayFilter;
+import com.alibaba.csp.sentinel.adapter.gateway.sc.MethodAwareSentinelGatewayFilter.MethodPath;
+import com.alibaba.cloud.sentinel.gateway.scg.SentinelGatewayProperties;
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.databind.DeserializationContext;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.deser.std.StdDeserializer;
+import com.fasterxml.jackson.databind.module.SimpleModule;
 import com.alibaba.csp.sentinel.adapter.gateway.common.api.GatewayApiDefinitionManager;
 import com.alibaba.csp.sentinel.adapter.gateway.common.rule.GatewayFlowRule;
 import com.alibaba.csp.sentinel.adapter.gateway.common.rule.GatewayRuleManager;
 import com.alibaba.csp.sentinel.adapter.gateway.sc.callback.BlockRequestHandler;
 import com.stellarloft.common.api.ApiResponse;
+import com.stellarloft.common.api.ErrorCode;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.beans.factory.config.BeanPostProcessor;
 import org.springframework.context.ApplicationContext;
 import org.springframework.context.ApplicationListener;
 import org.springframework.context.annotation.Bean;
@@ -41,7 +56,42 @@ public class SentinelGatewayConfig {
     static final String BASELINE_FLOW_RULES_PATH = "sentinel/stellar-gateway-gw-flow-rules.json";
 
     private static final ApiResponse<Void> RATE_LIMIT_BODY =
-            ApiResponse.fail(HttpStatus.TOO_MANY_REQUESTS.value(), "请求过于频繁，请稍后重试");
+            ApiResponse.fail(ErrorCode.TOO_MANY_REQUESTS.getCode(), ErrorCode.TOO_MANY_REQUESTS.getMessage());
+
+    @Bean
+    @ConditionalOnProperty(name = {"spring.cloud.sentinel.enabled", "spring.cloud.sentinel.scg.enabled"},
+            havingValue = "true", matchIfMissing = true)
+    public MethodAwareSentinelGatewayFilter sentinelGatewayFilter(SentinelGatewayProperties properties) {
+        return new MethodAwareSentinelGatewayFilter(properties.getOrder());
+    }
+
+    @Bean
+    static BeanPostProcessor sentinelApiMethodConverter() {
+        return new BeanPostProcessor() {
+            @Override
+            public Object postProcessAfterInitialization(Object bean, String beanName) {
+                if (!"sentinel-json-gw-api-group-converter".equals(beanName)) {
+                    return bean;
+                }
+                ObjectMapper mapper = new ObjectMapper()
+                        .disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES);
+                SimpleModule module = new SimpleModule();
+                module.addDeserializer(ApiPredicateItem.class, new StdDeserializer<ApiPredicateItem>(ApiPredicateItem.class) {
+                    @Override
+                    public ApiPredicateItem deserialize(JsonParser parser, DeserializationContext context) throws IOException {
+                        JsonNode item = parser.getCodec().readTree(parser);
+                        if (item.hasNonNull("pattern")) {
+                            return item.hasNonNull("method") ? mapper.treeToValue(item, MethodPath.class)
+                                    : mapper.treeToValue(item, ApiPathPredicateItem.class);
+                        }
+                        return item.has("items") ? mapper.treeToValue(item, ApiPredicateGroupItem.class) : null;
+                    }
+                });
+                mapper.registerModule(module);
+                return new JsonConverter<>(mapper, ApiDefinition.class);
+            }
+        };
+    }
 
     @Bean
     public BlockRequestHandler sentinelBlockRequestHandler() {

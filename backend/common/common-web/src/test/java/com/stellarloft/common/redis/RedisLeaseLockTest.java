@@ -27,6 +27,34 @@ class RedisLeaseLockTest {
 
     @Test
     @SuppressWarnings("unchecked")
+    void redisFailureClosesAcquisitionAndRenewal() {
+        when(redis.opsForValue()).thenReturn(values);
+        when(values.setIfAbsent(eq("lock"), anyString(), eq(Duration.ofSeconds(30))))
+                .thenThrow(new IllegalStateException("redis unavailable")).thenReturn(true);
+        assertThat(lock.tryAcquire("lock", Duration.ofSeconds(30))).isEmpty();
+        var lease = lock.tryAcquire("lock", Duration.ofSeconds(30)).orElseThrow();
+        when(redis.execute(any(RedisScript.class), anyList(), anyString(), anyString()))
+                .thenThrow(new IllegalStateException("redis unavailable"));
+        assertThat(lease.renew()).isFalse();
+    }
+
+    @Test
+    void localLeaseIsExclusiveAndExpiredOwnerCannotRenewOrReleaseItsSuccessor() {
+        var local = new InMemoryLeaseLock();
+        var first = local.tryAcquire("lock", Duration.ofSeconds(2)).orElseThrow();
+        assertThat(local.tryAcquire("lock", Duration.ofSeconds(2))).isEmpty();
+        first.close();
+        var expired = local.tryAcquire("lock", Duration.ofNanos(1)).orElseThrow();
+        assertThat(expired.renew()).isFalse();
+        try (var successor = local.tryAcquire("lock", Duration.ofSeconds(2)).orElseThrow()) {
+            expired.close();
+            assertThat(local.tryAcquire("lock", Duration.ofSeconds(2))).isEmpty();
+            assertThat(successor.renew()).isTrue();
+        }
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
     void acquiresWithNxPxAndReleasesOnlyOnceWithOwner() {
         when(redis.opsForValue()).thenReturn(values);
         when(values.setIfAbsent(eq("lock"), anyString(), eq(Duration.ofSeconds(30)))).thenReturn(true);

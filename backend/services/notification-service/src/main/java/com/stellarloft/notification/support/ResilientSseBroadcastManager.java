@@ -16,8 +16,9 @@ import java.util.concurrent.atomic.AtomicLong;
 @Slf4j
 public class ResilientSseBroadcastManager implements SmartLifecycle, DisposableBean {
 
-    static final long RETRY_INTERVAL_MILLIS = 30_000L;
-    static final long HEALTH_CHECK_INTERVAL_MILLIS = 300_000L;
+    public static final long RETRY_INTERVAL_MILLIS = 30_000L;
+    static final long HEALTH_CHECK_INTERVAL_MILLIS = 60_000L;
+    private static final int RECONNECT_FAILURE_THRESHOLD = 2;
 
     private final RedisMessageListenerContainer delegate;
     private final long retryIntervalMillis;
@@ -33,6 +34,7 @@ public class ResilientSseBroadcastManager implements SmartLifecycle, DisposableB
     private final AtomicBoolean running = new AtomicBoolean(false);
     private final AtomicBoolean subscribed = new AtomicBoolean(false);
     private final AtomicLong lastWarnAt = new AtomicLong(0L);
+    private final AtomicLong notListeningRetries = new AtomicLong();
     private ScheduledFuture<?> retryTask;
     private ScheduledFuture<?> healthTask;
 
@@ -44,8 +46,8 @@ public class ResilientSseBroadcastManager implements SmartLifecycle, DisposableB
         this(delegate, retryIntervalMillis, HEALTH_CHECK_INTERVAL_MILLIS);
     }
 
-    ResilientSseBroadcastManager(RedisMessageListenerContainer delegate, long retryIntervalMillis,
-                                 long healthCheckIntervalMillis) {
+    public ResilientSseBroadcastManager(RedisMessageListenerContainer delegate, long retryIntervalMillis,
+                                        long healthCheckIntervalMillis) {
         this.delegate = delegate;
         this.retryIntervalMillis = Math.max(10L, retryIntervalMillis);
         this.healthCheckIntervalMillis = Math.max(10L, healthCheckIntervalMillis);
@@ -96,6 +98,11 @@ public class ResilientSseBroadcastManager implements SmartLifecycle, DisposableB
                 return;
             }
             try {
+                boolean staleListener = delegate.isRunning() && !delegate.isListening();
+                if (staleListener && notListeningRetries.incrementAndGet() >= RECONNECT_FAILURE_THRESHOLD) {
+                    stopDelegateQuietly();
+                    notListeningRetries.set(0L);
+                }
                 if (!delegate.isActive()) {
                     delegate.afterPropertiesSet();
                 }
@@ -113,6 +120,7 @@ public class ResilientSseBroadcastManager implements SmartLifecycle, DisposableB
                     return;
                 }
                 boolean firstSuccess = subscribed.compareAndSet(false, true);
+                notListeningRetries.set(0L);
                 cancelRetry();
                 scheduleHealthCheckIfAbsent();
                 if (firstSuccess) {

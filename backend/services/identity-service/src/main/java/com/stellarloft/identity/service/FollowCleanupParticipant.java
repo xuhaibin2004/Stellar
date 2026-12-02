@@ -58,7 +58,10 @@ public class FollowCleanupParticipant implements UserDeletionParticipant {
         // 加锁后用当前读重查：覆盖初始读取之后、加锁之前提交的并发关注。
         // RR 下普通 SELECT 仍读旧快照，会把这段窗口内新增的关系漏掉。
         follows = userFollowMapper.selectByUserForUpdate(userId);
+        Set<Long> evictIds = new LinkedHashSet<>(ordered);
         for (UserFollow row : follows) {
+            evictIds.add(row.getFollowerId());
+            evictIds.add(row.getFolloweeId());
             if (userId.equals(row.getFollowerId())) {
                 userMapper.decrementFollowerCount(row.getFolloweeId());
             }
@@ -72,6 +75,6 @@ public class FollowCleanupParticipant implements UserDeletionParticipant {
                     .or()
                     .eq(UserFollow::getFolloweeId, userId));
         }
-        ordered.forEach(userSnapshotCache::evictAfterCommit);
+        evictIds.forEach(userSnapshotCache::evictAfterCommit);
     }
 }

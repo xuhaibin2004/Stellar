@@ -26,7 +26,7 @@ import com.stellarloft.security.RestAuthenticationEntryPoint;
  * <p>放行清单只覆盖 content 实际提供的接口：
  * GET /api/posts/**、/api/boards/**、/api/tags/**、/api/questions/**、/api/answers/**、
  * /api/comments/**、/api/answer-comments/**、/api/question-comments/**、/api/search/** 公开；
- * GET /api/posts/mine、/api/questions/mine、/api/users/me/favorites 与推荐流需登录；
+ * GET /api/posts/mine、/api/questions/mine、/api/users/me/favorites、/api/tags/following 与推荐流需登录；
  * /api/admin/** 仅 MODERATOR / ADMIN；
  * {@code /internal/**} 由 {@link InternalTokenFilter} 按 {@code X-Internal-Token} 独立把关。
  * 其余请求一律认证。响应头保持 Spring Security 默认（含 X-Content-Type-Options: nosniff、frameOptions deny）。
@@ -65,6 +65,9 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.GET, "/api/questions/mine").authenticated()
                         // 互动域：我的收藏需登录
                         .requestMatchers(HttpMethod.GET, "/api/users/me/favorites").authenticated()
+                        // 标签关注轮次（V52）：我关注的标签需登录，必须声明在 /api/tags/** 通配之前，
+                        // 否则会被下面的 permitAll 放行，currentUser 为 null（字面量路径优先于 /{id}，不会被当成 ID）
+                        .requestMatchers(HttpMethod.GET, "/api/tags/following").authenticated()
                         // 推荐域：推荐流依赖个人兴趣画像，需登录；相关推荐走公开的 GET /api/posts/**
                         .requestMatchers("/api/recommendations/**").authenticated()
                         // 内容、问答、评论、搜索的 GET 全部公开

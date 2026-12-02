@@ -181,6 +181,29 @@ class UserFeignFacadeTest {
         verify(api).findBlockedPairs(List.of(blocked));
     }
 
+    // ===== listBlockedRelationIds：读路径 fail-open =====
+
+    @Test
+    void listBlockedRelationIdsSkipsRpcForGuest() {
+        assertThat(facade.listBlockedRelationIds(null)).isEmpty();
+
+        verifyNoInteractions(api);
+    }
+
+    @Test
+    void listBlockedRelationIdsFailsOpenOnTransportError() {
+        when(api.listBlockedRelationIds(7L)).thenThrow(transportError());
+
+        assertThat(facade.listBlockedRelationIds(7L)).isEmpty();
+    }
+
+    @Test
+    void listBlockedRelationIdsReturnsRemotePayload() {
+        when(api.listBlockedRelationIds(7L)).thenReturn(ApiResponse.ok(List.of(2L, 3L)));
+
+        assertThat(facade.listBlockedRelationIds(7L)).containsExactly(2L, 3L);
+    }
+
     private static FeignException feignError(int status, String body) {
         return new FeignException(status, "remote error", request(),
                 body.getBytes(StandardCharsets.UTF_8), Map.of()) {

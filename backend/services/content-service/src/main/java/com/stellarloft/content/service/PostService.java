@@ -75,6 +75,21 @@ public interface PostService {
                                                    boolean following, Long viewerId);
 
     /**
+     * 公开帖子列表（带关注标签流，标签关注轮次 V52 新增）。
+     *
+     * <p>followingTags=true 时只返回「带有任一我关注的<b>启用</b>标签」的帖子；可与 boardId / tagId /
+     * keyword / sort 组合，但<b>与 following=true 互斥</b>（同时传 → 10001）。未登录 → 10003。
+     * 关注了 0 个启用标签 → 直接空页（不查库）。
+     *
+     * @param following     是否只看关注的人
+     * @param followingTags 是否只看我关注标签的内容
+     * @param viewerId      当前登录用户 ID（游客为 null）
+     */
+    PageResult<PostListItemResponse> pagePublished(int page, int pageSize, Long boardId, Long tagId,
+                                                   Long authorId, String keyword, String sort,
+                                                   boolean following, boolean followingTags, Long viewerId);
+
+    /**
      * 我的帖子（需登录）：status=ALL|DRAFT|PENDING|REJECTED|PUBLISHED（默认 ALL），
      * 按 updated_at 降序；HIDDEN 对作者同样不可见（治理域口径）。
      */

@@ -54,6 +54,9 @@ public interface UserFeignApi {
     @PostMapping("/blocks/batch")
     ApiResponse<Set<BlockPair>> findBlockedPairs(@RequestBody Collection<BlockPair> pairs);
 
+    @GetMapping("/{userId}/block-relations")
+    ApiResponse<List<Long>> listBlockedRelationIds(@PathVariable("userId") Long userId);
+
     @PostMapping("/{userId}/counters/posts")
     ApiResponse<Void> adjustPostCount(@PathVariable("userId") Long userId, @RequestParam("delta") int delta);
 

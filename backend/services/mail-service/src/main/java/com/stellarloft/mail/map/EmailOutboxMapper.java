@@ -253,4 +253,24 @@ public interface EmailOutboxMapper extends BaseMapper<EmailOutbox> {
     /** 账号注销：删除该用户全部 outbox 行（含 PENDING / SENDING），防止注销后继续发信。 */
     @Delete("DELETE FROM t_email_outbox WHERE user_id = #{userId}")
     int deleteByUserId(@Param("userId") Long userId);
+
+    /**
+     * 账号注销：删除该邮箱的<b>匿名</b>邮件行（V40 起注册验证码在建号前发出，{@code user_id} 为 NULL）。
+     *
+     * <p>为什么必须单独删：{@link #deleteByUserId} 按 {@code user_id} 匹配，删不到 {@code user_id IS NULL}
+     * 的注册验证码行，而那几行含明文 {@code to_email} 与 6 位验证码（PII）。
+     *
+     * <p>为什么只删 {@code user_id IS NULL}：绑定用户的行已由 {@link #deleteByUserId} 覆盖，
+     * 这里若不加条件会误删其他账号（同邮箱多账号场景）的邮件。
+     *
+     * <p>大小写：写入侧保留调用方传入的原始大小写，清理侧已把邮箱归一为小写，
+     * 因此比较必须用 {@code LOWER(to_email)}。索引方面命中 {@code idx_user_created(user_id, created_at)}
+     * 的 {@code user_id IS NULL} 前缀（匿名行只有注册验证码，范围很小），无需新增迁移。
+     */
+    @Delete("""
+            DELETE FROM t_email_outbox
+            WHERE user_id IS NULL
+              AND LOWER(to_email) = #{email}
+            """)
+    int deleteAnonymousByEmail(@Param("email") String email);
 }

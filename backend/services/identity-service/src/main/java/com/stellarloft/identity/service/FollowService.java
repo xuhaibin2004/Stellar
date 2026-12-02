@@ -34,6 +34,12 @@ public interface FollowService {
     /** 粉丝列表（游客可读）：按关注时间倒序 */
     PageResult<FollowUserResponse> pageFollowers(Long userId, int page, int pageSize);
 
+    /** 粉丝列表（带查看者）：存在性校验优先，非本人查看时双向拉黑即 403，并过滤查看者的拉黑关系 */
+    PageResult<FollowUserResponse> pageFollowers(Long userId, int page, int pageSize, Long viewerId);
+
     /** 关注列表（游客可读）：按关注时间倒序 */
     PageResult<FollowUserResponse> pageFollowing(Long userId, int page, int pageSize);
+
+    /** 关注列表（带查看者）：存在性校验优先，非本人查看时双向拉黑即 403，并过滤查看者的拉黑关系 */
+    PageResult<FollowUserResponse> pageFollowing(Long userId, int page, int pageSize, Long viewerId);
 }

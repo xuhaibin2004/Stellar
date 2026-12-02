@@ -43,6 +43,18 @@ public final class UserConverter {
                 blocked);
     }
 
+    /**
+     * 发起方查看被自己拉黑用户时的脱敏壳页：仅保留身份与注册时间，所有动态数据置空。
+     */
+    public static UserProfileResponse toBlockedShellProfile(User user) {
+        return new UserProfileResponse(user.getId(), user.getUsername(), user.getNickname(), user.getAvatarUrl(),
+                null, user.getRole(), List.of(),
+                null, null, null, null, null, null,
+                false, user.getCreatedAt(),
+                null, null, null, null,
+                true);
+    }
+
     public static LoginUserResponse toLogin(User user, List<String> techTags) {
         return new LoginUserResponse(user.getId(), user.getUsername(), user.getNickname(),
                 user.getAvatarUrl(), user.getRole(), techTags);

@@ -12,6 +12,9 @@ import feign.FeignException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.Collection;
+import java.util.Map;
+
 /**
  * {@link ModerationTargetHandler} 通用远程 Feign 代理。
  *
@@ -50,6 +53,12 @@ public class RemoteModerationTargetHandler implements ModerationTargetHandler {
     @Override
     public AdminTargetRef adminRef(Long targetId) {
         return unwrap(call(() -> api.adminRef(targetType, targetId)));
+    }
+
+    /** 批量后台引用（治理运营轮次新增）：单次 Feign RPC，缺失键 = 目标已不存在；fail-closed 由 call/unwrap 保证 */
+    @Override
+    public Map<Long, AdminTargetRef> adminRefs(Collection<Long> targetIds) {
+        return unwrap(call(() -> api.adminRefs(targetType, targetIds)));
     }
 
     @Override

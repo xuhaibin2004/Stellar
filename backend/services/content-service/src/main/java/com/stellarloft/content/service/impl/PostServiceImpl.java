@@ -27,10 +27,13 @@ import com.stellarloft.content.entity.Tag;
 import com.stellarloft.content.map.ContentVisibility;
 import com.stellarloft.content.map.PostMapper;
 import com.stellarloft.content.map.PostTagMapper;
+import com.stellarloft.content.support.FollowingTagFilter;
+import com.stellarloft.content.support.RecommendationCacheInvalidator.PostChanged;
 import com.stellarloft.content.service.ContentCascadeDeleteService;
 import com.stellarloft.content.service.BoardService;
 import com.stellarloft.content.service.PostService;
 import com.stellarloft.content.service.PostViewService;
+import com.stellarloft.content.service.TagFollowService;
 import com.stellarloft.content.service.TagService;
 import com.stellarloft.common.util.MarkdownSummary;
 import com.stellarloft.common.util.SqlLikeSupport;
@@ -87,6 +90,8 @@ public class PostServiceImpl implements PostService {
     private final PostTagMapper postTagMapper;
     private final BoardService boardService;
     private final TagService tagService;
+    /** @标签关注轮次（V52）：只看我关注标签的帖子列表用，只读调用 */
+    private final TagFollowService tagFollowService;
     private final UserFacade userService;
     private final PostViewService postViewService;
     private final SensitiveContentGuard sensitiveWordChecker;
@@ -147,7 +152,7 @@ public class PostServiceImpl implements PostService {
             }
             postMapper.insert(post);
 
-            List<Tag> tags = saveTags(post.getId(), tagNames);
+            List<Tag> tags = saveTags(post.getId(), tagNames, Set.of());
             if (publish && !needReview) {
                 adjustCountsOnPublish(authorId, board.getId(), tags, 1);
             }
@@ -238,7 +243,21 @@ public class PostServiceImpl implements PostService {
                         .set(Post::getReviewedAt, null));
             }
 
-            List<Tag> newTags = replaceTags(postId, tagNames);
+            // 编辑场景的保留集合：该帖子当前已关联的标签 ID（含已停用）。必须在 replaceTags 删除之前取，
+            // 否则先删后插会让「原本就有」的信息丢失，停用标签会被误判成新选标签。
+            // 但「驳回重提 / 草稿发布」是一次新的发布动作，必须按新内容强校验（与上面的 board.requireActive() 同口径）：
+            // 否则可以先把标签挂到草稿上，等管理员停用该标签后再发布，绕过 I4（停用标签不能被新内容使用）。
+            Set<Long> retainableTagIds;
+            if (wasRejected || (!wasPublished && toPublish)) {
+                retainableTagIds = Set.of();
+            } else if (wasPublished) {
+                retainableTagIds = oldTags.stream().map(Tag::getId).collect(Collectors.toSet());
+            } else {
+                // 草稿保存（不发布）/ 隐藏内容编辑：允许保留原有的已停用标签
+                retainableTagIds = currentTagIds(postId);
+            }
+
+            List<Tag> newTags = replaceTags(postId, tagNames, retainableTagIds);
             boolean newlyPublished = false;
             if (wasPublished) {
                 if (!oldBoardId.equals(board.getId())) {
@@ -246,6 +265,7 @@ public class PostServiceImpl implements PostService {
                     boardService.adjustPostCount(board.getId(), 1);
                 }
                 adjustTagCountDiff(oldTags, newTags);
+                eventPublisher.publishEvent(new PostChanged(postId));
             } else if (toPublish && !review) {
                 adjustCountsOnPublish(operatorId, board.getId(), newTags, 1);
                 newlyPublished = true;
@@ -306,7 +326,7 @@ public class PostServiceImpl implements PostService {
                     .set(Post::getReviewNote, null)
                     .set(Post::getReviewedAt, null));
 
-            List<Tag> tags = tagService.findOrCreateByNames(tagNames);
+            List<Tag> tags = tagService.findOrCreateByNames(tagNames, Set.of());
             if (!review) {
                 adjustCountsOnPublish(operatorId, board.getId(), tags, 1);
             }
@@ -328,6 +348,7 @@ public class PostServiceImpl implements PostService {
         transactionTemplate.executeWithoutResult(status -> {
             boardService.requireByIdForUpdate(pre.getBoardId());
             Post post = requireOwnedPostForUpdate(postId, operatorId);
+            assertBoardUnchanged(pre.getBoardId(), post.getBoardId());
             boolean wasPublished = Post.STATUS_PUBLISHED.equals(post.getStatus());
             if (wasPublished) {
                 boardService.adjustPostCount(post.getBoardId(), -1);
@@ -349,19 +370,47 @@ public class PostServiceImpl implements PostService {
     @Override
     public PageResult<PostListItemResponse> pagePublished(int page, int pageSize, Long boardId, Long tagId,
                                                           Long authorId, String keyword, String sort) {
-        return pagePublished(page, pageSize, boardId, tagId, authorId, keyword, sort, false, null);
+        return pagePublished(page, pageSize, boardId, tagId, authorId, keyword, sort, false, false, null);
     }
 
     @Override
     public PageResult<PostListItemResponse> pagePublished(int page, int pageSize, Long boardId, Long tagId,
                                                           Long authorId, String keyword, String sort,
                                                           boolean following, Long viewerId) {
-        // 关注流：查询参数 Security 拦不住，必须在这里显式要求登录
+        // 旧签名：不含关注标签流（互动域 / 关注流轮次的调用方保持不变）
+        return pagePublished(page, pageSize, boardId, tagId, authorId, keyword, sort, following, false, viewerId);
+    }
+
+    @Override
+    public PageResult<PostListItemResponse> pagePublished(int page, int pageSize, Long boardId, Long tagId,
+                                                          Long authorId, String keyword, String sort,
+                                                          boolean following, boolean followingTags, Long viewerId) {
+        // 两种「只看关注」互斥：叠加后结果既受作者又受标签约束，语义无法解释，也让前端无从回显
+        if (following && followingTags) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED, "following 与 followingTags 不能同时为 true");
+        }
+        // 关注流 / 关注标签流：查询参数 Security 拦不住，必须在这里显式要求登录
+        if (following && viewerId == null) {
+            throw new BizException(ErrorCode.UNAUTHORIZED);
+        }
+        if (followingTags && viewerId == null) {
+            throw new BizException(ErrorCode.UNAUTHORIZED);
+        }
         List<Long> followeeIds = null;
-        if (following) {
-            if (viewerId == null) {
-                throw new BizException(ErrorCode.UNAUTHORIZED);
+        // 关注标签流：先取「我关注的启用标签」，为空直接空页（不查库，也不报错）
+        List<Long> followedTagIds = null;
+        if (followingTags) {
+            followedTagIds = tagFollowService.followingActiveTagIds(viewerId);
+            if (followedTagIds.isEmpty()) {
+                return new PageResult<>(List.of(), 0, page, pageSize);
             }
+        }
+        List<Long> blockedIds = viewerId == null ? List.of() : userService.listBlockedRelationIds(viewerId);
+        // 指定作者与查看者互黑：公开列表直接空页，避免通过 authorId 探测对方作品
+        if (!following && authorId != null && blockedIds.contains(authorId)) {
+            return new PageResult<>(List.of(), 0, page, pageSize);
+        }
+        if (following) {
             followeeIds = userService.listFolloweeIds(viewerId);
             if (followeeIds.isEmpty()) {
                 // 没关注任何人 → 空页（不查库，也不报错）
@@ -369,18 +418,10 @@ public class PostServiceImpl implements PostService {
             }
         }
 
-        // tagId 过滤：先查关联 postIds；为空直接返回空页（标签不存在 → 20004）
-        List<Long> tagPostIds = null;
+        // tagId 过滤：改用参数绑定的 EXISTS 子查询（热标签关联行可能上万，不再把全量 ID 拉进内存再 IN）；
+        // 标签不存在 → 20004；EXISTS 天然返回空集，无需提前短路
         if (tagId != null) {
             tagService.requireById(tagId);
-            tagPostIds = postTagMapper.selectList(new LambdaQueryWrapper<PostTag>().eq(PostTag::getTagId, tagId))
-                    .stream()
-                    .map(PostTag::getPostId)
-                    .distinct()
-                    .toList();
-            if (tagPostIds.isEmpty()) {
-                return new PageResult<>(List.of(), 0, page, pageSize);
-            }
         }
 
         // 关键词：剥离 % _ \ 后为空（如输入 "%"）→ 直接返回空页，避免 LIKE '%%' 放大结果
@@ -396,6 +437,10 @@ public class PostServiceImpl implements PostService {
         // 公开列表只查已发布（逻辑删除由 MyBatis-Plus 自动附加 deleted=0）
         wrapper.eq(Post::getStatus, Post.STATUS_PUBLISHED);
         applyPublicAuthorVisibility(wrapper, viewerId);
+        if (!blockedIds.isEmpty()) {
+            // 关注流也兜底排除残留脏关注：拉黑时已解互关，但历史数据可能尚未清洗
+            wrapper.notIn(Post::getAuthorId, blockedIds);
+        }
         if (boardId != null) {
             wrapper.eq(Post::getBoardId, boardId);
         }
@@ -405,8 +450,14 @@ public class PostServiceImpl implements PostService {
         } else if (authorId != null) {
             wrapper.eq(Post::getAuthorId, authorId);
         }
-        if (tagPostIds != null) {
-            wrapper.in(Post::getId, tagPostIds);
+        if (tagId != null) {
+            wrapper.apply("EXISTS (SELECT 1 FROM t_post_tag pt WHERE pt.post_id = t_post.id AND pt.tag_id = {0})",
+                    tagId);
+        }
+        if (followedTagIds != null) {
+            // 关注标签流：标签 ID 全部走 {0}..{n} 预编译参数，表名 / 列名是本类写死的常量
+            wrapper.apply(FollowingTagFilter.exists("t_post_tag", "post_id", "t_post", followedTagIds.size()),
+                    followedTagIds.toArray());
         }
         if (!strippedKeyword.isEmpty()) {
             // 无通配符残留，like 的 % 仅由 MP 包装，词面按字面量匹配
@@ -447,6 +498,10 @@ public class PostServiceImpl implements PostService {
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "帖子不存在"));
         boolean owner = viewerId != null && post.getAuthorId().equals(viewerId);
         if (Post.STATUS_PUBLISHED.equals(post.getStatus())) {
+            if (viewerId != null && !owner
+                    && userService.listBlockedRelationIds(viewerId).contains(post.getAuthorId())) {
+                throw new BizException(ErrorCode.NOT_FOUND, "帖子不存在");
+            }
             // 浏览计数按「帖子 + 查看者 + 自然日」去重：只有当天首次浏览才 +1
             boolean counted = postViewService.recordView(postId, viewerId, clientIp);
             if (counted) {
@@ -517,7 +572,7 @@ public class PostServiceImpl implements PostService {
     @Override
     @Transactional
     public void setPinned(Long postId, boolean pinned) {
-        requireModeratablePost(postId);
+        requireModeratablePostForUpdate(postId);
         postMapper.update(null, new LambdaUpdateWrapper<Post>()
                 .eq(Post::getId, postId)
                 .set(Post::getIsPinned, pinned ? 1 : 0));
@@ -527,7 +582,7 @@ public class PostServiceImpl implements PostService {
     @Override
     @Transactional
     public void setFeatured(Long postId, boolean featured) {
-        requireModeratablePost(postId);
+        requireModeratablePostForUpdate(postId);
         postMapper.update(null, new LambdaUpdateWrapper<Post>()
                 .eq(Post::getId, postId)
                 .set(Post::getIsFeatured, featured ? 1 : 0));
@@ -540,6 +595,7 @@ public class PostServiceImpl implements PostService {
         Post pre = requirePostRow(postId);
         Board board = boardService.requireByIdForUpdate(pre.getBoardId());
         Post post = requirePostForUpdate(postId);
+        assertBoardUnchanged(pre.getBoardId(), post.getBoardId());
         // 只允许 PUBLISHED ↔ HIDDEN：草稿不能被隐藏，也不能被「恢复」成公开
         if (hidden && !Post.STATUS_PUBLISHED.equals(post.getStatus())) {
             throw new BizException(ErrorCode.STATE_NOT_ALLOWED, "只有已发布帖子可以隐藏");
@@ -567,7 +623,7 @@ public class PostServiceImpl implements PostService {
     @Override
     @Transactional
     public void setLocked(Long postId, boolean locked) {
-        requireModeratablePost(postId);
+        requireModeratablePostForUpdate(postId);
         postMapper.update(null, new LambdaUpdateWrapper<Post>()
                 .eq(Post::getId, postId)
                 .set(Post::getIsLocked, locked ? 1 : 0));
@@ -580,6 +636,7 @@ public class PostServiceImpl implements PostService {
         Post pre = requirePostRow(postId);
         boardService.requireByIdForUpdate(pre.getBoardId());
         Post post = requirePostForUpdate(postId);
+        assertBoardUnchanged(pre.getBoardId(), post.getBoardId());
         boolean wasPublic = Post.STATUS_PUBLISHED.equals(post.getStatus())
                 || Post.STATUS_HIDDEN.equals(post.getStatus());
         List<UserInteractionSyncEvent.Command> syncCommands = new ArrayList<>();
@@ -666,6 +723,7 @@ public class PostServiceImpl implements PostService {
         Post pre = requirePostRow(postId);
         boardService.requireByIdForUpdate(pre.getBoardId());
         Post post = requirePostForUpdate(postId);
+        assertBoardUnchanged(pre.getBoardId(), post.getBoardId());
         if (!Post.STATUS_PENDING.equals(post.getStatus())) {
             throw new BizException(ErrorCode.STATE_NOT_ALLOWED, "只有待审核帖子可以驳回");
         }
@@ -748,6 +806,20 @@ public class PostServiceImpl implements PostService {
             throw new BizException(ErrorCode.STATE_NOT_ALLOWED, "草稿不支持该治理操作");
         }
         return post;
+    }
+
+    private Post requireModeratablePostForUpdate(Long postId) {
+        Post pre = requireModeratablePost(postId);
+        boardService.requireByIdForUpdate(pre.getBoardId());
+        Post locked = requirePostForUpdate(postId);
+        assertBoardUnchanged(pre.getBoardId(), locked.getBoardId());
+        return locked;
+    }
+
+    private static void assertBoardUnchanged(Long expectedBoardId, Long currentBoardId) {
+        if (!expectedBoardId.equals(currentBoardId)) {
+            throw new BizException(ErrorCode.STATE_NOT_ALLOWED, "内容状态已变化，请重试");
+        }
     }
 
     private static PostRef toRef(Post post) {
@@ -843,9 +915,13 @@ public class PostServiceImpl implements PostService {
         }
     }
 
-    /** 按名称解析/创建标签并建立帖子关联（先删后插由 replaceTags 处理；此处纯插入） */
-    private List<Tag> saveTags(Long postId, List<String> tagNames) {
-        List<Tag> tags = tagService.findOrCreateByNames(tagNames);
+    /**
+     * 按名称解析/创建标签并建立帖子关联（先删后插由 replaceTags 处理；此处纯插入）。
+     *
+     * @param retainableTagIds 编辑场景允许保留的已停用标签 ID；新建 / 发布传空集合（强校验全部启用）
+     */
+    private List<Tag> saveTags(Long postId, List<String> tagNames, Set<Long> retainableTagIds) {
+        List<Tag> tags = tagService.findOrCreateByNames(tagNames, retainableTagIds);
         for (Tag tag : tags) {
             PostTag postTag = new PostTag();
             postTag.setPostId(postId);
@@ -856,9 +932,15 @@ public class PostServiceImpl implements PostService {
     }
 
     /** 全量覆盖帖子标签：先删后插（同一事务） */
-    private List<Tag> replaceTags(Long postId, List<String> tagNames) {
+    private List<Tag> replaceTags(Long postId, List<String> tagNames, Set<Long> retainableTagIds) {
         postTagMapper.delete(new LambdaQueryWrapper<PostTag>().eq(PostTag::getPostId, postId));
-        return saveTags(postId, tagNames);
+        return saveTags(postId, tagNames, retainableTagIds);
+    }
+
+    /** 帖子当前已关联的标签 ID（编辑时用于「允许保留已停用标签」的判定，必须在先删后插之前取） */
+    private Set<Long> currentTagIds(Long postId) {
+        return postTagMapper.selectList(new LambdaQueryWrapper<PostTag>().eq(PostTag::getPostId, postId))
+                .stream().map(PostTag::getTagId).collect(Collectors.toSet());
     }
 
     /** 按关联插入顺序加载帖子标签 */

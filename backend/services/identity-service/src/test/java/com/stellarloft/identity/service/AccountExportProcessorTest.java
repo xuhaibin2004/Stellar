@@ -36,6 +36,14 @@ class AccountExportProcessorTest {
     private final AccountExportMapper exportMapper = mock(AccountExportMapper.class);
     private final ExportArchiveStore archiveStore = mock(ExportArchiveStore.class);
     private final AccountExportProperties properties = new AccountExportProperties();
+    private final org.springframework.transaction.PlatformTransactionManager transactionManager =
+            mock(org.springframework.transaction.PlatformTransactionManager.class);
+
+    @org.junit.jupiter.api.BeforeEach
+    void setUpTransactionManager() {
+        when(transactionManager.getTransaction(any()))
+                .thenReturn(new org.springframework.transaction.support.SimpleTransactionStatus());
+    }
 
     @Test
     void aggregatesAllSourcesAndStoresZipInArchive() throws Exception {
@@ -58,7 +66,7 @@ class AccountExportProcessorTest {
                         new AccountExportPartition("notifications", 90, List.of())),
                 userId -> List.of(new AccountExportPartition("reputation", 100, List.of())));
         AccountExportProcessor processor = new AccountExportProcessor(
-                exportMapper, new ObjectMapper(), properties, archiveStore, sources);
+                exportMapper, new ObjectMapper(), properties, archiveStore, sources, transactionManager);
 
         processor.process(1L, 7L);
 
@@ -86,7 +94,7 @@ class AccountExportProcessorTest {
                 userId -> List.of(new AccountExportPartition("a", 10, List.of())),
                 userId -> List.of(new AccountExportPartition("b", 10, List.of())));
         AccountExportProcessor processor = new AccountExportProcessor(
-                exportMapper, new ObjectMapper(), properties, archiveStore, sources);
+                exportMapper, new ObjectMapper(), properties, archiveStore, sources, transactionManager);
 
         processor.process(1L, 7L);
 
@@ -113,11 +121,26 @@ class AccountExportProcessorTest {
                         new AccountExportPartition("notifications", 90, List.of()),
                         new AccountExportPartition("reputation", 100, List.of())));
         AccountExportProcessor processor = new AccountExportProcessor(
-                exportMapper, new ObjectMapper(), properties, archiveStore, sources);
+                exportMapper, new ObjectMapper(), properties, archiveStore, sources, transactionManager);
 
         processor.process(1L, 7L);
 
         verify(exportMapper).markFailed(eq(1L), contains("上限"), any(LocalDateTime.class));
         verify(archiveStore, never()).save(anyLong(), anyLong(), any());
+    }
+    @Test
+    void remoteFailureRunsOutsideTransactionAndMarksFailed() {
+        properties.setExportDir(tempDir.toString());
+        when(exportMapper.markRunning(1L)).thenReturn(1);
+        AccountExportSource failing = userId -> {
+            assertThat(org.springframework.transaction.support.TransactionSynchronizationManager
+                    .isActualTransactionActive()).isFalse();
+            throw new IllegalStateException("remote export unavailable");
+        };
+        new AccountExportProcessor(exportMapper, new ObjectMapper(), properties, archiveStore,
+                List.of(failing), transactionManager).process(1L, 7L);
+        verify(exportMapper).markFailed(eq(1L), eq("IllegalStateException: remote export unavailable"),
+                any(LocalDateTime.class));
+        assertThat(Files.exists(tempDir.resolve("7/1.zip.tmp"))).isFalse();
     }
 }

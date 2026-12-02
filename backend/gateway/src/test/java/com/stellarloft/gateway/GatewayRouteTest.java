@@ -59,6 +59,7 @@ class GatewayRouteTest {
                 "stellar-identity-avatar-route",
                 "stellar-identity-route",
                 "stellar-governance-route",
+                "stellar-notification-sse-route",
                 "stellar-content-route",
                 "stellar-notification-route");
 
@@ -68,10 +69,14 @@ class GatewayRouteTest {
                 "lb://stellar-identity",
                 "lb://stellar-identity",
                 "lb://stellar-governance",
+                "lb://stellar-notification",
                 "lb://stellar-content",
                 "lb://stellar-notification");
 
-        assertThat(ordered).extracting(Route::getOrder).containsExactly(0, 1, 2, 3, 4, 5, 6);
+        assertThat(ordered).extracting(Route::getOrder).containsExactly(0, 1, 2, 3, 4, 5, 6, 7);
+        Route sseRoute = ordered.stream().filter(route -> route.getId().equals("stellar-notification-sse-route"))
+                .findFirst().orElseThrow();
+        assertThat(sseRoute.getMetadata()).containsEntry("response-timeout", -1);
 
         assertThat(resolveFirstMatchingRouteId(ordered, "/api/emails")).isEqualTo("stellar-mail-route");
         assertThat(resolveFirstMatchingRouteId(ordered, "/api/emails/preferences")).isEqualTo("stellar-mail-route");
@@ -106,7 +111,8 @@ class GatewayRouteTest {
         assertThat(resolveFirstMatchingRouteId(ordered, "/api/admin/content/posts")).isEqualTo("stellar-content-route");
 
         assertThat(resolveFirstMatchingRouteId(ordered, "/api/notifications")).isEqualTo("stellar-notification-route");
-        assertThat(resolveFirstMatchingRouteId(ordered, "/api/notifications/stream")).isEqualTo("stellar-notification-route");
+        assertThat(resolveFirstMatchingRouteId(ordered, "/api/notifications/stream"))
+                .isEqualTo("stellar-notification-sse-route");
         assertThat(resolveFirstMatchingRouteId(ordered, "/api/messages")).isEqualTo("stellar-notification-route");
         assertThat(resolveFirstMatchingRouteId(ordered, "/api/conversations")).isEqualTo("stellar-notification-route");
     }
@@ -144,8 +150,21 @@ class GatewayRouteTest {
     void internalPathsReturn404ThroughGateway() {
         webTestClient.get()
                 .uri("/internal/mails/send-token")
+                .header("X-Request-Id", "bad id")
                 .exchange()
-                .expectStatus().isNotFound();
+                .expectStatus().isNotFound()
+                .expectHeader().valueMatches("X-Request-Id", "[0-9a-f-]{36}")
+                .expectBody().jsonPath("$.code").isEqualTo(20004);
+    }
+
+    @Test
+    void missingServiceReturnsUnified503WithRequestId() {
+        webTestClient.get().uri("/api/posts")
+                .header("X-Request-Id", "request_503")
+                .exchange()
+                .expectStatus().isEqualTo(503)
+                .expectHeader().valueEquals("X-Request-Id", "request_503")
+                .expectBody().jsonPath("$.code").isEqualTo(50000);
     }
 
     @Test

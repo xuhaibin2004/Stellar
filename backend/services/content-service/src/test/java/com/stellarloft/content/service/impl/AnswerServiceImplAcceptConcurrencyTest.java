@@ -103,6 +103,8 @@ class AnswerServiceImplAcceptConcurrencyTest {
 
         when(answerMapper.selectById(202L)).thenReturn(newAnswer);
         when(answerMapper.selectById(201L)).thenReturn(oldAnswer);
+        when(answerMapper.selectByIdForUpdate(202L)).thenReturn(newAnswer);
+        when(answerMapper.selectByIdForUpdate(201L)).thenReturn(oldAnswer);
         // 返回视图前会重新取一次「公开可见」的回答（含作者可见性过滤）
         when(answerMapper.selectVisibleById(202L, null)).thenReturn(newAnswer);
         when(questionMapper.selectByIdForUpdate(100L)).thenReturn(q);
@@ -144,6 +146,7 @@ class AnswerServiceImplAcceptConcurrencyTest {
         when(questionMapper.selectById(100L)).thenReturn(q);
         Answer accepted = publishedAnswer(202L, 100L, 20L, 1);
         when(answerMapper.selectById(202L)).thenReturn(accepted);
+        when(answerMapper.selectByIdForUpdate(202L)).thenReturn(accepted);
         when(answerMapper.selectVisibleById(202L, null)).thenReturn(accepted);
 
         AtomicInteger attempts = new AtomicInteger();

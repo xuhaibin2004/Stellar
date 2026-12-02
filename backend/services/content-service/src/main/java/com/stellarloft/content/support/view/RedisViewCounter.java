@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.LongFunction;
 
 @Slf4j
 @Component
@@ -26,9 +27,18 @@ public class RedisViewCounter implements ViewCounter {
             return delta
             """;
 
+    /**
+     * 认领待回刷增量。
+     *
+     * <p>KEYS = [count, receipt, lease, dirty]；ARGV = [token, countTtlMs, dirtyMember, now, leaseUntil]。
+     * 租约键存的是<b>到期时间戳</b>（{@code leaseUntil = now + leaseMs}），不是当前时间：
+     * 只有这样才能用 {@code tonumber(lease) > now} 判断「租约仍在有效期内」并阻断并发抢占。
+     */
     static final String CLAIM_LUA = """
             local raw = redis.call('GET', KEYS[1])
             local count = tonumber(raw) or 0
+            local now = tonumber(ARGV[4])
+            local leaseUntil = tonumber(ARGV[5])
             local receipt = redis.call('GET', KEYS[2])
             if not receipt then
               if count <= 0 then
@@ -39,8 +49,8 @@ public class RedisViewCounter implements ViewCounter {
               receipt = ARGV[1] .. '|' .. tostring(count)
               redis.call('SET', KEYS[2], receipt)
               redis.call('PEXPIRE', KEYS[2], ARGV[2])
-              redis.call('SET', KEYS[3], ARGV[4])
-              redis.call('PEXPIRE', KEYS[3], ARGV[5])
+              redis.call('SET', KEYS[3], string.format('%d', leaseUntil))
+              redis.call('PEXPIRE', KEYS[3], string.format('%d', leaseUntil - now))
               return receipt
             end
             local separator = string.find(receipt, '|', 1, true)
@@ -54,18 +64,17 @@ public class RedisViewCounter implements ViewCounter {
               receipt = ARGV[1] .. '|' .. tostring(count)
               redis.call('SET', KEYS[2], receipt)
               redis.call('PEXPIRE', KEYS[2], ARGV[2])
-              redis.call('SET', KEYS[3], ARGV[4])
-              redis.call('PEXPIRE', KEYS[3], ARGV[5])
+              redis.call('SET', KEYS[3], string.format('%d', leaseUntil))
+              redis.call('PEXPIRE', KEYS[3], string.format('%d', leaseUntil - now))
               return receipt
             end
             -- A valid receipt stays replayable even when its count key has expired.
             local lease = redis.call('GET', KEYS[3])
-            local now = tonumber(ARGV[4])
             if lease and tonumber(lease) > now then
               return ''
             end
-            redis.call('SET', KEYS[3], ARGV[4])
-            redis.call('PEXPIRE', KEYS[3], ARGV[5])
+            redis.call('SET', KEYS[3], string.format('%d', leaseUntil))
+            redis.call('PEXPIRE', KEYS[3], string.format('%d', leaseUntil - now))
             redis.call('PEXPIRE', KEYS[2], ARGV[2])
             return receipt
             """;
@@ -90,13 +99,21 @@ public class RedisViewCounter implements ViewCounter {
             return 1
             """;
 
-    private static final String RENEW_LUA = """
+    /**
+     * 回刷成功前续租。
+     *
+     * <p>KEYS = [receipt, lease]；ARGV = [token, leaseUntil, leaseMs, countTtlMs]。
+     * 必须同时校验 receipt 与 token：{@code KEYS[1]} 缺失或 token 不匹配一律拒绝，
+     * 否则被其他实例接管的回执会被旧实例续租回来。
+     */
+    static final String RENEW_LUA = """
             local receipt = redis.call('GET', KEYS[1])
             if not receipt or string.sub(receipt, 1, string.len(ARGV[1]) + 1) ~= ARGV[1] .. '|' then
               return 0
             end
             redis.call('SET', KEYS[2], ARGV[2])
             redis.call('PEXPIRE', KEYS[2], ARGV[3])
+            redis.call('PEXPIRE', KEYS[1], ARGV[4])
             return 1
             """;
 
@@ -112,6 +129,29 @@ public class RedisViewCounter implements ViewCounter {
     private static final RedisScript<Long> RENEW_SCRIPT = script(RENEW_LUA, Long.class);
     private static final RedisScript<Long> DISCARD_SCRIPT = script(DISCARD_LUA, Long.class);
 
+    /**
+     * 同一实体的四个键（count / receipt / lease / dirty）。
+     *
+     * <p>四个键必须由 {@link ViewKeys} 的同一族方法生成，保证 hash tag 一致、
+     * 多 Key Lua 脚本不会在 Redis Cluster 下报 {@code CROSSSLOT}；
+     * 显式持有四个键工厂也避免了「靠字符串 replace 推导 receipt/lease」的隐蔽错位。
+     */
+    private record KeyFamily(String dirtyKey,
+                             LongFunction<String> countKey,
+                             LongFunction<String> receiptKey,
+                             LongFunction<String> leaseKey) {
+
+        /** 四个键的固定顺序：count → receipt → lease → dirty（与各脚本的 KEYS[1..4] 对齐） */
+        List<String> keys(long id) {
+            return List.of(countKey.apply(id), receiptKey.apply(id), leaseKey.apply(id), dirtyKey);
+        }
+    }
+
+    private static final KeyFamily POST_KEYS = new KeyFamily(ViewKeys.DIRTY_POSTS,
+            ViewKeys::postCountKey, ViewKeys::postReceiptKey, ViewKeys::postLeaseKey);
+    private static final KeyFamily QUESTION_KEYS = new KeyFamily(ViewKeys.DIRTY_QUESTIONS,
+            ViewKeys::questionCountKey, ViewKeys::questionReceiptKey, ViewKeys::questionLeaseKey);
+
     private final StringRedisTemplate redis;
 
     public RedisViewCounter(StringRedisTemplate redis) {
@@ -120,38 +160,39 @@ public class RedisViewCounter implements ViewCounter {
 
     @Override
     public void incrementPost(long postId) {
-        increment(postId, ViewKeys::postCountKey, ViewKeys.DIRTY_POSTS);
+        increment(postId, POST_KEYS);
     }
 
     @Override
     public void incrementQuestion(long questionId) {
-        increment(questionId, ViewKeys::questionCountKey, ViewKeys.DIRTY_QUESTIONS);
+        increment(questionId, QUESTION_KEYS);
     }
 
-    private void increment(long id, java.util.function.LongFunction<String> countKey, String dirtyKey) {
-        redis.execute(INCREMENT_SCRIPT, List.of(countKey.apply(id), dirtyKey),
+    private void increment(long id, KeyFamily family) {
+        redis.execute(INCREMENT_SCRIPT, List.of(family.countKey().apply(id), family.dirtyKey()),
                 Long.toString(ViewKeys.COUNT_TTL.toMillis()), Long.toString(id));
     }
 
     @Override
     public Map<Long, ViewCountDelta> claimPostCounts(int limit) {
-        return claim(ViewKeys.DIRTY_POSTS, ViewKeys::postCountKey, limit);
+        return claim(POST_KEYS, limit);
     }
 
     @Override
     public Map<Long, ViewCountDelta> claimQuestionCounts(int limit) {
-        return claim(ViewKeys.DIRTY_QUESTIONS, ViewKeys::questionCountKey, limit);
+        return claim(QUESTION_KEYS, limit);
     }
 
-    private Map<Long, ViewCountDelta> claim(String dirtyKey,
-                                            java.util.function.LongFunction<String> countKey,
-                                            int limit) {
+    private Map<Long, ViewCountDelta> claim(KeyFamily family, int limit) {
+        String dirtyKey = family.dirtyKey();
         Set<String> members = redis.opsForSet().members(dirtyKey);
         if (members == null || members.isEmpty() || limit <= 0) {
             return Map.of();
         }
         Map<Long, ViewCountDelta> claimed = new HashMap<>();
         long now = System.currentTimeMillis();
+        // 租约键必须写「到期时间」而不是「当前时间」，否则 CLAIM_LUA 的互斥判断永远不成立
+        long leaseUntil = now + ViewKeys.VIEW_LEASE.toMillis();
         for (String member : members.stream().sorted().limit(limit).toList()) {
             Long id = parseId(member);
             if (id == null) {
@@ -159,9 +200,9 @@ public class RedisViewCounter implements ViewCounter {
                 continue;
             }
             String token = UUID.randomUUID().toString().replace("-", "");
-            String value = redis.execute(CLAIM_SCRIPT, keys(countKey.apply(id), dirtyKey),
+            String value = redis.execute(CLAIM_SCRIPT, family.keys(id),
                     token, Long.toString(ViewKeys.COUNT_TTL.toMillis()), member,
-                    Long.toString(now), Long.toString(ViewKeys.VIEW_LEASE.toMillis()));
+                    Long.toString(now), Long.toString(leaseUntil));
             if (value == null || value.isEmpty()) {
                 continue;
             }
@@ -196,60 +237,60 @@ public class RedisViewCounter implements ViewCounter {
 
     @Override
     public boolean ackPost(String receiptToken, long postId) {
-        return ack(receiptToken, postId, ViewKeys::postCountKey, ViewKeys.DIRTY_POSTS);
+        return ack(receiptToken, postId, POST_KEYS);
     }
 
     @Override
     public boolean ackQuestion(String receiptToken, long questionId) {
-        return ack(receiptToken, questionId, ViewKeys::questionCountKey, ViewKeys.DIRTY_QUESTIONS);
+        return ack(receiptToken, questionId, QUESTION_KEYS);
     }
 
-    private boolean ack(String token, long id,
-                        java.util.function.LongFunction<String> countKey, String dirtyKey) {
-        Long result = redis.execute(ACK_SCRIPT, keys(countKey.apply(id), dirtyKey),
+    private boolean ack(String token, long id, KeyFamily family) {
+        Long result = redis.execute(ACK_SCRIPT, family.keys(id),
                 token, Long.toString(id), Long.toString(ViewKeys.COUNT_TTL.toMillis()));
         return result != null && result == 1L;
     }
 
     @Override
     public boolean renewPost(String receiptToken, long postId) {
-        return renew(receiptToken, postId, ViewKeys::postLeaseKey);
+        return renew(receiptToken, postId, POST_KEYS);
     }
 
     @Override
     public boolean renewQuestion(String receiptToken, long questionId) {
-        return renew(receiptToken, questionId, ViewKeys::questionLeaseKey);
+        return renew(receiptToken, questionId, QUESTION_KEYS);
     }
 
-    private boolean renew(String token, long id, java.util.function.LongFunction<String> leaseKey) {
+    /**
+     * 续租：KEYS 必须是 {@code [receiptKey, leaseKey]} 两个键（与 {@link #RENEW_LUA} 的
+     * {@code KEYS[1]} / {@code KEYS[2]} 严格对齐），ARGV 依次为
+     * {@code [token, leaseUntil, leaseMs, countTtlMs]}。
+     *
+     * <p>只传 leaseKey 会让脚本里的 {@code GET KEYS[1]} 永远读不到 receipt，
+     * 脚本恒返回 0，{@code ViewFlushJob} 会把所有待回刷增量当作「租约已失效」丢弃。
+     */
+    private boolean renew(String token, long id, KeyFamily family) {
         long now = System.currentTimeMillis();
-        Long result = redis.execute(RENEW_SCRIPT, List.of(leaseKey.apply(id)),
-                token, Long.toString(now), Long.toString(ViewKeys.VIEW_LEASE.toMillis()));
+        long leaseUntil = now + ViewKeys.VIEW_LEASE.toMillis();
+        Long result = redis.execute(RENEW_SCRIPT,
+                List.of(family.receiptKey().apply(id), family.leaseKey().apply(id)),
+                token, Long.toString(leaseUntil), Long.toString(ViewKeys.VIEW_LEASE.toMillis()),
+                Long.toString(ViewKeys.COUNT_TTL.toMillis()));
         return result != null && result == 1L;
     }
 
     @Override
     public void discardPost(long postId) {
-        discard(postId, ViewKeys::postCountKey, ViewKeys::postReceiptKey,
-                ViewKeys::postLeaseKey, ViewKeys.DIRTY_POSTS);
+        discard(postId, POST_KEYS);
     }
 
     @Override
     public void discardQuestion(long questionId) {
-        discard(questionId, ViewKeys::questionCountKey, ViewKeys::questionReceiptKey,
-                ViewKeys::questionLeaseKey, ViewKeys.DIRTY_QUESTIONS);
+        discard(questionId, QUESTION_KEYS);
     }
 
-    private void discard(long id, java.util.function.LongFunction<String> countKey,
-                         java.util.function.LongFunction<String> receiptKey,
-                         java.util.function.LongFunction<String> leaseKey, String dirtyKey) {
-        redis.execute(DISCARD_SCRIPT, List.of(countKey.apply(id), receiptKey.apply(id),
-                leaseKey.apply(id), dirtyKey), Long.toString(id));
-    }
-
-    private static List<String> keys(String countKey, String dirtyKey) {
-        return List.of(countKey, countKey.replace(":count:", ":receipt:"),
-                countKey.replace(":count:", ":lease:"), dirtyKey);
+    private void discard(long id, KeyFamily family) {
+        redis.execute(DISCARD_SCRIPT, family.keys(id), Long.toString(id));
     }
 
     private static <T> RedisScript<T> script(String text, Class<T> type) {

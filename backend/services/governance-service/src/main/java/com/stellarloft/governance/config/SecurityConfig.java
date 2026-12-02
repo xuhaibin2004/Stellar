@@ -52,6 +52,10 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
                         .requestMatchers(HttpMethod.GET, "/actuator/health", "/actuator/health/**").permitAll()
                         .requestMatchers("/internal/**").permitAll()
+                        // 公告强制弹窗拉取与已读/确认必须登录（必须排在公告 permitAll 之前，防游客绕过）
+                        .requestMatchers(HttpMethod.GET, "/api/announcements/pending-popups").authenticated()
+                        .requestMatchers(HttpMethod.POST, "/api/announcements/*/read",
+                                "/api/announcements/*/acknowledge").authenticated()
                         .requestMatchers(HttpMethod.GET, "/api/announcements", "/api/announcements/**").permitAll()
                         .requestMatchers("/api/admin/**").hasAnyRole("MODERATOR", "ADMIN")
                         .requestMatchers(HttpMethod.POST, "/api/reports").authenticated()

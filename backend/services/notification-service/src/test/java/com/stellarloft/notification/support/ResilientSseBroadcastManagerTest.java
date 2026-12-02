@@ -90,14 +90,19 @@ class ResilientSseBroadcastManagerTest {
             running.set(true);
             return null;
         }).when(container).start();
+        doAnswer(inv -> {
+            running.set(false);
+            return null;
+        }).when(container).stop();
         ResilientSseBroadcastManager manager = new ResilientSseBroadcastManager(container, 30L, 30L);
         try {
             manager.start();
             listening.set(false);
             await().atMost(java.time.Duration.ofSeconds(2)).until(() -> !manager.isSubscribed());
-            Thread.sleep(80L);
-            verify(container, times(1)).start();
-            verify(container, never()).stop();
+            await().atMost(java.time.Duration.ofSeconds(2)).untilAsserted(() -> {
+                verify(container, atLeast(2)).start();
+                verify(container, atLeast(1)).stop();
+            });
 
             listening.set(true);
             await().atMost(java.time.Duration.ofSeconds(2)).until(manager::isSubscribed);

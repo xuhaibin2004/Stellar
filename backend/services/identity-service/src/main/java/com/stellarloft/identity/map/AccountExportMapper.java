@@ -27,6 +27,10 @@ public interface AccountExportMapper extends BaseMapper<AccountExport> {
             + "WHERE id = #{id} AND status = 'RUNNING'")
     int markFailed(@Param("id") Long id, @Param("error") String error, @Param("now") LocalDateTime now);
 
+    @Update("UPDATE t_account_export SET status = 'FAILED', error = '导出服务繁忙', completed_at = #{now} "
+            + "WHERE id = #{id} AND status = 'PENDING'")
+    int markRejected(@Param("id") Long id, @Param("now") LocalDateTime now);
+
     /** 全站过期归档清理（定时任务）。 */
     @Select("""
             SELECT * FROM t_account_export

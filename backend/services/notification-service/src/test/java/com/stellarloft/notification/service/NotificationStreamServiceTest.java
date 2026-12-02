@@ -104,6 +104,82 @@ class NotificationStreamServiceTest {
     }
 
     @Test
+    void broadcastPublishesToRedisWhenPublisherIsAvailable() {
+        CapturingPublisher publisher = new CapturingPublisher();
+        CapturingStreamService service = new CapturingStreamService(publisherProvider(publisher));
+        try {
+            service.broadcast("announcement_popup", Map.of("announcementId", 1L, "title", "维护公告"));
+
+            assertThat(publisher.broadcastEvents).containsExactly("announcement_popup");
+            assertThat(publisher.broadcastPayloads).hasSize(1);
+            assertThat(publisher.broadcastPayloads.get(0))
+                    .contains("\"announcementId\":1")
+                    .contains("\"title\":\"维护公告\"");
+            // 定向通道不得被全站广播误用
+            assertThat(publisher.events).isEmpty();
+            assertThat(service.sent).isEmpty();
+        } finally {
+            service.shutdown();
+        }
+    }
+
+    @Test
+    void broadcastDeliversLocallyToEveryRegisteredUserWhenNoPublisher() {
+        CapturingStreamService service = new CapturingStreamService(noPublisher());
+        try {
+            service.register(1L, 0);
+            service.register(2L, 0);
+            await().atMost(java.time.Duration.ofSeconds(2)).until(() -> service.sent.size() == 2);
+            service.sent.clear();
+
+            service.broadcast("announcement_popup", Map.of("announcementId", 1L));
+
+            await().atMost(java.time.Duration.ofSeconds(2)).until(() ->
+                    service.sent.stream().filter(frame -> frame.startsWith("announcement_popup:")).count() == 2);
+            assertThat(service.sent).containsExactly(
+                    "announcement_popup:{\"announcementId\":1}",
+                    "announcement_popup:{\"announcementId\":1}");
+        } finally {
+            service.shutdown();
+        }
+    }
+
+    @Test
+    void deliverBroadcastFansOutToAllConnectedUsers() {
+        CapturingStreamService service = new CapturingStreamService(noPublisher());
+        try {
+            service.register(1L, 0);
+            service.register(2L, 0);
+            await().atMost(java.time.Duration.ofSeconds(2)).until(() -> service.sent.size() == 2);
+            service.sent.clear();
+
+            service.deliverBroadcast("announcement_popup", "{\"announcementId\":9}");
+
+            await().atMost(java.time.Duration.ofSeconds(2)).until(() -> service.sent.size() == 2);
+            assertThat(service.sent).containsExactly(
+                    "announcement_popup:{\"announcementId\":9}",
+                    "announcement_popup:{\"announcementId\":9}");
+        } finally {
+            service.shutdown();
+        }
+    }
+
+    @Test
+    void broadcastWithUnserializablePayloadIsSkippedWithoutDispatch() {
+        CapturingPublisher publisher = new CapturingPublisher();
+        CapturingStreamService service = new CapturingStreamService(publisherProvider(publisher));
+        try {
+            // new Object() 无任何属性，默认 ObjectMapper 的 FAIL_ON_EMPTY_BEANS 抛 JsonProcessingException
+            service.broadcast("announcement_popup", new Object());
+
+            assertThat(publisher.broadcastEvents).isEmpty();
+            assertThat(service.sent).isEmpty();
+        } finally {
+            service.shutdown();
+        }
+    }
+
+    @Test
     void disconnectBroadcastsControlFrameClosesLocalConnectionsAndIsIdempotent() {
         CapturingPublisher publisher = new CapturingPublisher();
         CapturingStreamService service = new CapturingStreamService(publisherProvider(publisher));
@@ -128,8 +204,17 @@ class NotificationStreamServiceTest {
 
     @Test
     void disconnectPublishFailurePropagates() {
-        SsePushPublisher failing = (recipientId, event, payload) -> {
-            throw new BizException(ErrorCode.INTERNAL_ERROR, "redis down");
+        // 接口新增 publishBroadcast 后不再是函数式接口，改用匿名实现让两个方向都同样失败
+        SsePushPublisher failing = new SsePushPublisher() {
+            @Override
+            public void publish(Long recipientId, String event, String payload) {
+                throw new BizException(ErrorCode.INTERNAL_ERROR, "redis down");
+            }
+
+            @Override
+            public void publishBroadcast(String event, String payload) {
+                throw new BizException(ErrorCode.INTERNAL_ERROR, "redis down");
+            }
         };
         CapturingStreamService service = new CapturingStreamService(publisherProvider(failing));
         try {
@@ -355,11 +440,19 @@ class NotificationStreamServiceTest {
     private static final class CapturingPublisher implements SsePushPublisher {
         private final List<String> events = new CopyOnWriteArrayList<>();
         private final List<String> payloads = new CopyOnWriteArrayList<>();
+        private final List<String> broadcastEvents = new CopyOnWriteArrayList<>();
+        private final List<String> broadcastPayloads = new CopyOnWriteArrayList<>();
 
         @Override
         public void publish(Long recipientId, String event, String jsonPayload) {
             events.add(event);
             payloads.add(jsonPayload);
+        }
+
+        @Override
+        public void publishBroadcast(String event, String jsonPayload) {
+            broadcastEvents.add(event);
+            broadcastPayloads.add(jsonPayload);
         }
     }
 }

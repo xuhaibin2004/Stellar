@@ -3,6 +3,7 @@ package com.stellarloft.governance.service.impl;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.stellarloft.common.api.PageResult;
 import com.stellarloft.governance.client.UserFacade;
+import com.stellarloft.governance.dto.AdminLogQuery;
 import com.stellarloft.governance.entity.ModerationLog;
 import com.stellarloft.governance.map.ModerationLogMapper;
 import com.stellarloft.governance.vo.AdminLogItem;
@@ -41,7 +42,7 @@ class ModerationLogServiceImplTest {
         ModerationLog auto = row(1L, SystemOperator.ID, ModerationAction.USER_AUTO_UNBAN, 7L);
         stubPage(auto);
 
-        PageResult<AdminLogItem> page = service.adminPage("USER", null, 1, 10);
+        PageResult<AdminLogItem> page = service.adminPage(AdminLogQuery.of("USER", null, null, null, null, null, null), 1, 10);
 
         AdminLogItem item = page.list().get(0);
         assertThat(item.operator().id()).isEqualTo(SystemOperator.ID);
@@ -59,7 +60,7 @@ class ModerationLogServiceImplTest {
         when(userFacade.findBriefs(any())).thenReturn(Map.of(9L,
                 new UserBrief(9L, "mod", "版主", null, "MODERATOR")));
 
-        PageResult<AdminLogItem> page = service.adminPage("USER", null, 1, 10);
+        PageResult<AdminLogItem> page = service.adminPage(AdminLogQuery.of("USER", null, null, null, null, null, null), 1, 10);
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<java.util.Collection<Long>> captor = ArgumentCaptor.forClass(java.util.Collection.class);
@@ -75,7 +76,7 @@ class ModerationLogServiceImplTest {
         stubPage(row(1L, SystemOperator.ID, ModerationAction.USER_AUTO_UNBAN, 7L),
                 row(2L, SystemOperator.ID, ModerationAction.USER_AUTO_UNMUTE, 8L));
 
-        service.adminPage(null, SystemOperator.ID, 1, 10);
+        service.adminPage(AdminLogQuery.of(null, SystemOperator.ID, null, null, null, null, null), 1, 10);
 
         verify(userFacade, never()).findBriefs(any());
     }

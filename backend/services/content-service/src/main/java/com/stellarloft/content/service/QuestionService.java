@@ -45,7 +45,10 @@ public interface QuestionService {
      */
     void delete(Long questionId, Long operatorId);
 
-    /** 公开问题列表（游客可访问）；following=true 时必须已登录（viewerId 非空） */
+    /**
+     * 公开问题列表（游客可访问）；following=true 时必须已登录（viewerId 非空）。
+     * {@code followingTags=true}（V52）只看我关注标签的问题，同样必须已登录，且与 {@code following} 互斥。
+     */
     PageResult<QuestionListItemResponse> pagePublished(QuestionListQuery query);
 
     /** 我的问题（需登录），按创建时间倒序；等价于 pageMine(authorId, "ALL", page, pageSize) */

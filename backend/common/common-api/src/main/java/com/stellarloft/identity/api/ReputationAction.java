@@ -9,7 +9,8 @@ package com.stellarloft.identity.api;
  * {@code -(2 × like_count + 3 × favorite_count)} 计算后传入。
  *
  * <p>默认目标类型：{@code POST_*} → POST；{@code QUESTION_ANSWERED / QUESTION_ANSWER_RETRACTED / ANSWER_*} → ANSWER；
- * {@code CONTENT_*} 由调用方传 POST / QUESTION / ANSWER；{@code POST_INTERACTIONS_REVOKED} → POST。
+ * {@code CONTENT_*} 由调用方传 POST / QUESTION / ANSWER；{@code POST_INTERACTIONS_REVOKED} → POST；
+ * {@code ADMIN_ADJUST} → USER（管理员人工调分，实际 delta 由调用方显式传入）。
  */
 public enum ReputationAction {
 
@@ -27,7 +28,15 @@ public enum ReputationAction {
     CONTENT_HIDDEN(-5, "内容被隐藏", null),
     CONTENT_RESTORED(5, "内容被恢复", null),
     CONTENT_DELETED(-5, "内容被删除", null),
-    POST_INTERACTIONS_REVOKED(0, "帖子互动失效", "POST");
+    POST_INTERACTIONS_REVOKED(0, "帖子互动失效", "POST"),
+    /**
+     * 管理员人工调分：名义值为 0 表示「实际值由调用方显式传入」——与
+     * {@link #POST_INTERACTIONS_REVOKED} 同语义，不走 {@code nominalDelta()} 通道，
+     * 而由 {@code UserServiceImpl.adjustReputationByAdmin} 按请求 delta 与 0 下限截断计算。
+     * 操作人 {@code operator_id} 与 {@code reason} 只写入 {@code t_reputation_log}（仅后台审计可见），
+     * 公开明细接口严禁返回操作人。
+     */
+    ADMIN_ADJUST(0, "管理员调整声望", "USER");
 
     private final int nominalDelta;
     private final String label;

@@ -22,7 +22,7 @@ public record AdminAnnouncementItem(
         @Schema(description = "级别：NORMAL / IMPORTANT")
         String level,
 
-        @Schema(description = "状态：DRAFT / PUBLISHED / ARCHIVED")
+        @Schema(description = "状态：DRAFT / SCHEDULED / PUBLISHED / ARCHIVED")
         String status,
 
         @Schema(description = "是否置顶")
@@ -30,6 +30,15 @@ public record AdminAnnouncementItem(
 
         @Schema(description = "发布时间", nullable = true)
         LocalDateTime publishedAt,
+
+        @Schema(description = "定时发布时间；仅 SCHEDULED 状态非空", nullable = true)
+        LocalDateTime scheduledPublishAt,
+
+        @Schema(description = "是否强制弹窗：0 否 / 1 是")
+        Integer forcePopup,
+
+        @Schema(description = "强制弹窗有效截止时间；null 表示发布期内持续生效", nullable = true)
+        LocalDateTime popupExpiresAt,
 
         @Schema(description = "创建时间")
         LocalDateTime createdAt,

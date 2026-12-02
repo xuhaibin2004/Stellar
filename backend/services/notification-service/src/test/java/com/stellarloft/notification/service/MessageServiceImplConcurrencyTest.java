@@ -24,7 +24,9 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.SimpleTransactionStatus;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.time.Clock;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -64,7 +66,8 @@ class MessageServiceImplConcurrencyTest {
                 sensitiveContentGuard,
                 rateLimiter,
                 eventPublisher,
-                new TransactionTemplate(txManager));
+                new TransactionTemplate(txManager),
+                Clock.system(ZoneId.of("Asia/Shanghai")));
     }
 
     @Test
@@ -102,7 +105,8 @@ class MessageServiceImplConcurrencyTest {
         verify(conversationMapper).selectPairForUpdate(5L, 10L);
         verify(conversationMapper).selectByIdForUpdate(77L);
         verify(conversationMapper).incrementUnread(77L, 10L);
-        verify(conversationMapper).updateLastMessageIfNewer(77L, 1001L, saved.getCreatedAt(), "hello");
+        verify(conversationMapper).updateLastMessageIfNewer(77L, 1001L, saved.getCreatedAt(), "hello",
+                5L, Message.STATUS_NORMAL);
     }
 
     @Test
@@ -133,8 +137,8 @@ class MessageServiceImplConcurrencyTest {
         when(messageMapper.selectById(1001L)).thenReturn(message);
         when(messageMapper.selectByIdForUpdate(1001L)).thenReturn(message);
         when(messageMapper.update(any(), any())).thenReturn(1);
-        when(conversationMapper.fixPreviewIfLast(77L, 1001L, MessageServiceImpl.DELETED_PLACEHOLDER))
-                .thenReturn(1);
+        when(conversationMapper.fixPreviewStatusIfLast(77L, 1001L, MessageServiceImpl.DELETED_PLACEHOLDER,
+                Message.STATUS_DELETED)).thenReturn(1);
 
         service.adminDelete(1001L);
 

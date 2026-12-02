@@ -1,6 +1,7 @@
 package com.stellarloft.governance.client;
 
 import com.stellarloft.common.api.PageResult;
+import com.stellarloft.identity.api.AdminReputationAdjustResponse;
 import com.stellarloft.identity.api.AdminUserItem;
 import com.stellarloft.identity.api.UserBrief;
 
@@ -37,4 +38,39 @@ public interface UserFacade {
 
     /** 实时查询用户角色；用户不存在抛 20004，远端失败上抛，不走读缓存 */
     String roleOf(Long userId);
+
+    /**
+     * 批量查角色（治理运营轮次新增）：批量审核 / 批量处置预检专用。
+     * fail-closed：用户不存在 / 已注销的 id 不在结果中；远端失败直接上抛，绝不降级空 Map；
+     * 不走缓存（角色必须实时）。禁止用 fail-open 的 findBriefs 做权限判断。
+     */
+    Map<Long, String> rolesOf(Collection<Long> userIds);
+
+    /**
+     * 角色升降（仅 ADMIN）：合法取值与升降规则在 identity 侧校验，远端失败上抛。
+     *
+     * @return 变更后的用户条目
+     */
+    AdminUserItem updateRole(Long operatorId, Long targetId, String role);
+
+    /**
+     * 停用账号（仅 ADMIN）：DISABLED 保留数据仅禁止登录，远端失败上抛。
+     *
+     * @return 变更后的用户条目
+     */
+    AdminUserItem disableUser(Long operatorId, Long targetId, String reason);
+
+    /**
+     * 启用账号（仅 ADMIN）：DISABLED → ACTIVE（BANNED 不可走此路径，409 由 identity 侧返回），远端失败上抛。
+     *
+     * @return 变更后的用户条目
+     */
+    AdminUserItem enableUser(Long operatorId, Long targetId);
+
+    /**
+     * 管理员人工调分（仅 ADMIN）：名义值按声望 0 下限截断为实际值，远端失败上抛。
+     *
+     * @return 名义值 / 实际值 / 调整后声望与等级
+     */
+    AdminReputationAdjustResponse adjustReputationByAdmin(Long operatorId, Long targetId, int delta, String reason);
 }

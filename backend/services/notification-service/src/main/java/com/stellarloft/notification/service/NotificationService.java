@@ -21,7 +21,10 @@ import com.stellarloft.content.event.QuestionCommentVotedEvent;
 import com.stellarloft.content.event.CommentVotedEvent;
 import com.stellarloft.identity.event.AccountPunishmentLiftedEvent;
 import com.stellarloft.identity.event.BadgeAwardedEvent;
+import com.stellarloft.identity.event.UserBlockedEvent;
 import com.stellarloft.identity.event.UserFollowedEvent;
+
+import java.util.List;
 
 /**
  * 通知服务：事件驱动的通知落库 + 查询 + 已读。
@@ -74,6 +77,13 @@ public interface NotificationService {
 
     /** 被关注（同一人对同一被关注者只通知一次） */
     NotificationResponse onUserFollowed(UserFollowedEvent event);
+
+    /**
+     * 拉黑成功：将双方之间历史未读社交通知置为已读（保留治理 / 安全 / 徽章 / 摘要 / 系统通知）。
+     *
+     * @return 实际有未读社交通知被置为已读的接收者 ID 列表，供消费端刷新未读角标
+     */
+    List<Long> onUserBlocked(UserBlockedEvent event);
 
     // ===== 以下为治理域轮次新增 =====
 

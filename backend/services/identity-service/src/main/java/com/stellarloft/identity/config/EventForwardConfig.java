@@ -18,21 +18,6 @@ import java.util.concurrent.ThreadPoolExecutor;
 @EnableAsync
 public class EventForwardConfig {
 
-    @Bean("eventForwardExecutor")
-    public Executor eventForwardExecutor() {
-        ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
-        executor.setCorePoolSize(4);
-        executor.setMaxPoolSize(16);
-        executor.setQueueCapacity(2048);
-        executor.setThreadNamePrefix("event-fwd-");
-        executor.setRejectedExecutionHandler(new ThreadPoolExecutor.CallerRunsPolicy());
-        // 优雅停机：等在途转发完成，避免关闭时丢通知事件
-        executor.setWaitForTasksToCompleteOnShutdown(true);
-        executor.setAwaitTerminationSeconds(10);
-        executor.initialize();
-        return executor;
-    }
-
     @Bean("badgeExecutor")
     public Executor badgeExecutor() {
         ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();

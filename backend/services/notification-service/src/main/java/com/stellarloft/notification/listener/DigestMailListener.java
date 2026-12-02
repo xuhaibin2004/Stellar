@@ -5,6 +5,7 @@ import com.stellarloft.mail.api.DigestMailTriggerDto;
 import com.stellarloft.notification.client.NotificationMailClient;
 import com.stellarloft.notification.event.DigestGeneratedEvent;
 import com.stellarloft.notification.domain.service.DigestFrequency;
+import com.stellarloft.notification.map.NotificationEmailMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.annotation.Async;
@@ -37,7 +38,8 @@ public class DigestMailListener {
                     .map(group -> new DigestMailGroupDto(
                             group.groupKey().label(),
                             group.itemCount(),
-                            group.sampleContent()))
+                            group.sampleContent(),
+                            NotificationEmailMapper.linkPathOf(group)))
                     .toList();
             notificationMailClient.enqueueDigest(new DigestMailTriggerDto(
                     event.userId(),

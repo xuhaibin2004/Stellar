@@ -30,6 +30,12 @@ public record AnnouncementDetail(
         java.time.LocalDateTime createdAt,
 
         @Schema(description = "Markdown 原文")
-        String contentMarkdown
+        String contentMarkdown,
+
+        @Schema(description = "当前用户是否已读；游客固定 null", nullable = true)
+        Boolean isRead,
+
+        @Schema(description = "当前用户是否已确认强制弹窗；游客固定 null", nullable = true)
+        Boolean acknowledged
 ) {
 }

@@ -2,12 +2,14 @@ package com.stellarloft.governance.client;
 
 import com.stellarloft.common.api.ApiResponse;
 import com.stellarloft.common.api.PageResult;
+import com.stellarloft.identity.api.AdminReputationAdjustResponse;
 import com.stellarloft.identity.api.AdminUserItem;
 import com.stellarloft.identity.api.UserBrief;
 import org.springframework.cloud.openfeign.FeignClient;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestParam;
 
@@ -35,6 +37,10 @@ public interface UserFeignApi {
     @GetMapping("/{userId}/role")
     ApiResponse<String> roleOf(@PathVariable("userId") Long userId);
 
+    /** 批量查角色（治理批量审核 / 批量处置预检专用，fail-closed） */
+    @PostMapping("/roles")
+    ApiResponse<Map<Long, String>> rolesOf(@RequestBody Collection<Long> userIds);
+
     @GetMapping("/admin")
     ApiResponse<PageResult<AdminUserItem>> adminPage(@RequestParam(value = "keyword", required = false) String keyword,
                                                      @RequestParam(value = "status", required = false) String status,
@@ -60,4 +66,25 @@ public interface UserFeignApi {
     @PostMapping("/{userId}/unmute")
     ApiResponse<AdminUserItem> unmute(@PathVariable("userId") Long userId,
                                       @RequestParam("operatorId") Long operatorId);
+
+    @PutMapping("/{userId}/role")
+    ApiResponse<AdminUserItem> updateRole(@PathVariable("userId") Long userId,
+                                          @RequestParam("operatorId") Long operatorId,
+                                          @RequestParam("role") String role);
+
+    @PostMapping("/{userId}/disable")
+    ApiResponse<AdminUserItem> disableUser(@PathVariable("userId") Long userId,
+                                           @RequestParam("operatorId") Long operatorId,
+                                           @RequestParam("reason") String reason);
+
+    @PostMapping("/{userId}/enable")
+    ApiResponse<AdminUserItem> enableUser(@PathVariable("userId") Long userId,
+                                          @RequestParam("operatorId") Long operatorId);
+
+    /** 管理员人工调分：与系统自动调分（POST /{userId}/reputation 按 action）分路径，显式 delta + 原因 */
+    @PostMapping("/{userId}/reputation/admin")
+    ApiResponse<AdminReputationAdjustResponse> adjustReputationByAdmin(@PathVariable("userId") Long userId,
+                                                                       @RequestParam("operatorId") Long operatorId,
+                                                                       @RequestParam("delta") Integer delta,
+                                                                       @RequestParam("reason") String reason);
 }

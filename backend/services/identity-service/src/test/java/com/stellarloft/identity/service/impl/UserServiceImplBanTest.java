@@ -3,6 +3,7 @@ package com.stellarloft.identity.service.impl;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.stellarloft.common.cache.UserSnapshotCache;
+import com.stellarloft.identity.domain.service.SensitiveContentGuard;
 import com.stellarloft.identity.entity.User;
 import com.stellarloft.identity.map.ReputationLogMapper;
 import com.stellarloft.identity.map.UserFollowMapper;
@@ -54,7 +55,8 @@ class UserServiceImplBanTest {
                 mock(BlockService.class),
                 userTokenService,
                 userSnapshotCache,
-                mock(UserPunishmentExpiryService.class));
+                mock(UserPunishmentExpiryService.class),
+                mock(SensitiveContentGuard.class));
         when(userMapper.selectById(1L)).thenReturn(admin(1L));
         when(userMapper.selectById(2L)).thenReturn(user(2L));
     }

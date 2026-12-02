@@ -27,6 +27,13 @@ public record ConversationItem(
         Integer unreadCount,
 
         @Schema(description = "会话创建时间")
-        LocalDateTime createdAt
+        LocalDateTime createdAt,
+
+        @Schema(description = "当前我方视图末条消息状态（NORMAL / RECALLED / DELETED；清屏或删空后为 null）",
+                nullable = true)
+        String lastMessageStatus,
+
+        @Schema(description = "当前我方视图末条消息发送者 ID（本侧覆写视图下未知时为 null）", nullable = true)
+        Long lastMessageSenderId
 ) {
 }

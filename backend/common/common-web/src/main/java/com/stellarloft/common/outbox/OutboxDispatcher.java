@@ -48,27 +48,38 @@ public class OutboxDispatcher {
             }
             try {
                 handler.dispatch(message);
-                outboxMapper.markSent(id, LocalDateTime.now());
-                delivered++;
+                // 围栏回写：返回 0 说明本实例的认领已被 recoverStuck 回收 / 被其他实例接管，
+                // 此时既不能计入 delivered，也不能谎报终态变更成功。
+                if (outboxMapper.markSent(id, claimId, LocalDateTime.now()) == 0) {
+                    logLostLease("SENT", id, claimId, message.getTopic());
+                } else {
+                    delivered++;
+                }
             } catch (OutboxDispatchException e) {
-                handleFailure(message, e);
+                handleFailure(message, claimId, e);
             } catch (Exception e) {
-                handleFailure(message, OutboxDispatchException.retryable(e.toString()));
+                handleFailure(message, claimId, OutboxDispatchException.retryable(e.toString()));
             }
         }
         return delivered;
     }
 
-    private void handleFailure(OutboxMessage message, OutboxDispatchException failure) {
+    private void handleFailure(OutboxMessage message, String claimId, OutboxDispatchException failure) {
         LocalDateTime now = LocalDateTime.now();
         String error = truncate(failure.getMessage());
         if (!failure.isRetryable()) {
             if (failure.isSkippable()) {
-                outboxMapper.markSkipped(message.getId(), error, now);
+                if (outboxMapper.markSkipped(message.getId(), claimId, error, now) == 0) {
+                    logLostLease("SKIPPED", message.getId(), claimId, message.getTopic());
+                    return;
+                }
                 log.info("Outbox 事件跳过: id={}, topic={}, type={}, reason={}",
                         message.getId(), message.getTopic(), message.getEventType(), error);
             } else {
-                outboxMapper.markFailed(message.getId(), error, now);
+                if (outboxMapper.markFailed(message.getId(), claimId, error, now) == 0) {
+                    logLostLease("FAILED", message.getId(), claimId, message.getTopic());
+                    return;
+                }
                 log.error("Outbox 事件永久失败: id={}, topic={}, type={}, err={}",
                         message.getId(), message.getTopic(), message.getEventType(), error);
             }
@@ -76,15 +87,27 @@ public class OutboxDispatcher {
         }
         int attempts = message.getAttempts() + 1;
         if (attempts >= properties.getMaxAttempts()) {
-            outboxMapper.markFailed(message.getId(), error, now);
+            if (outboxMapper.markFailed(message.getId(), claimId, error, now) == 0) {
+                logLostLease("FAILED", message.getId(), claimId, message.getTopic());
+                return;
+            }
             log.error("Outbox 事件超过最大重试次数: id={}, topic={}, type={}, attempts={}, err={}",
                     message.getId(), message.getTopic(), message.getEventType(), attempts, error);
             return;
         }
         LocalDateTime nextRetry = now.plus(backoff(attempts));
-        outboxMapper.markRetry(message.getId(), attempts, nextRetry, error, now);
+        if (outboxMapper.markRetry(message.getId(), claimId, attempts, nextRetry, error, now) == 0) {
+            logLostLease("RETRY", message.getId(), claimId, message.getTopic());
+            return;
+        }
         log.warn("Outbox 事件投递失败，稍后重试: id={}, topic={}, type={}, attempts={}, next={}, err={}",
                 message.getId(), message.getTopic(), message.getEventType(), attempts, nextRetry, error);
+    }
+
+    /** 围栏回写命中 0 行：本实例的租约已丢失（被 recoverStuck 回收 / 被其他实例接管），只告警不重试 */
+    private static void logLostLease(String action, Long id, String claimId, String topic) {
+        log.warn("Outbox 状态回写未生效，租约已丢失或被其他实例接管: action={}, id={}, claimId={}, topic={}",
+                action, id, claimId, topic);
     }
 
     static Duration backoff(int attempts) {

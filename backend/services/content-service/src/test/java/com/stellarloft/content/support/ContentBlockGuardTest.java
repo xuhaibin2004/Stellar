@@ -4,6 +4,9 @@ import com.stellarloft.common.api.BizException;
 import com.stellarloft.common.api.ErrorCode;
 import com.stellarloft.content.client.UserFacade;
 import com.stellarloft.identity.api.BlockPair;
+import io.micrometer.core.instrument.Metrics;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -30,12 +33,21 @@ class ContentBlockGuardTest {
 
     private UserFacade userFacade;
     private ContentBlockGuard guard;
+    private SimpleMeterRegistry meterRegistry;
 
     @BeforeEach
     void setUp() {
         userFacade = mock(UserFacade.class);
         guard = new ContentBlockGuard(userFacade);
         when(userFacade.checkBlockedPairs(any())).thenReturn(Set.of());
+        meterRegistry = new SimpleMeterRegistry();
+        Metrics.addRegistry(meterRegistry);
+    }
+
+    @AfterEach
+    void tearDown() {
+        Metrics.removeRegistry(meterRegistry);
+        meterRegistry.close();
     }
 
     @Test
@@ -78,6 +90,7 @@ class ContentBlockGuardTest {
                 .hasMessage(ContentBlockGuard.TARGET_BLOCKED_MESSAGE)
                 .satisfies(e -> assertThat(((BizException) e).getErrorCode())
                         .isEqualTo(ErrorCode.STATE_NOT_ALLOWED));
+        assertThat(intercepted("mutual")).isEqualTo(1.0);
     }
 
     @Test
@@ -89,6 +102,7 @@ class ContentBlockGuardTest {
                 .hasMessage(ContentBlockGuard.ACTOR_BLOCKED_MESSAGE)
                 .satisfies(e -> assertThat(((BizException) e).getErrorCode())
                         .isEqualTo(ErrorCode.STATE_NOT_ALLOWED));
+        assertThat(intercepted("by_actor")).isEqualTo(1.0);
     }
 
     @Test
@@ -135,5 +149,14 @@ class ContentBlockGuardTest {
         ArgumentCaptor<Collection<BlockPair>> captor = ArgumentCaptor.forClass(Collection.class);
         verify(userFacade).checkBlockedPairs(captor.capture());
         assertThat(List.copyOf(captor.getValue())).hasSize(2);
+    }
+
+    private double intercepted(String direction) {
+        return meterRegistry.get("stellar.block.intercepted")
+                .tag("service", "content")
+                .tag("scene", "write_guard")
+                .tag("direction", direction)
+                .counter()
+                .count();
     }
 }

@@ -13,11 +13,13 @@ import com.stellarloft.content.event.PostLikedEvent;
 import com.stellarloft.content.event.QuestionCommentCreatedEvent;
 import com.stellarloft.content.event.QuestionCommentVotedEvent;
 import com.stellarloft.governance.event.AccountPunishedEvent;
+import com.stellarloft.governance.event.AnnouncementPopupEvent;
 import com.stellarloft.governance.event.ContentModeratedEvent;
 import com.stellarloft.governance.event.ContentReviewedEvent;
 import com.stellarloft.governance.event.ReportResolvedEvent;
 import com.stellarloft.identity.event.AccountPunishmentLiftedEvent;
 import com.stellarloft.identity.event.BadgeAwardedEvent;
+import com.stellarloft.identity.event.UserBlockedEvent;
 import com.stellarloft.identity.event.UserFollowedEvent;
 
 import java.util.Map;
@@ -57,6 +59,12 @@ public final class NotificationEventTypes {
     /** 到期自动解禁（15 字符 ≤ t_notification.type VARCHAR(24)） */
     public static final String ACCOUNT_UNMUTED = "ACCOUNT_UNMUTED";
 
+    /** 拉黑成功：通知侧异步清理双方历史未读社交通知并刷新未读角标 */
+    public static final String USER_BLOCKED = "USER_BLOCKED";
+
+    /** 重要公告强制弹窗：不写 t_notification，经 Redis Pub/Sub 全站 SSE 广播 announcement_popup 帧 */
+    public static final String ANNOUNCEMENT_POPUP = "ANNOUNCEMENT_POPUP";
+
     /** 信封 type → 事件 record 类；分发端按它反序列化 */
     private static final Map<String, Class<?>> TYPES = Map.ofEntries(
             Map.entry(COMMENT_CREATED, CommentCreatedEvent.class),
@@ -78,7 +86,9 @@ public final class NotificationEventTypes {
             Map.entry(REPORT_RESOLVED, ReportResolvedEvent.class),
             Map.entry(ACCOUNT_PUNISHED, AccountPunishedEvent.class),
             Map.entry(ACCOUNT_UNBANNED, AccountPunishmentLiftedEvent.class),
-            Map.entry(ACCOUNT_UNMUTED, AccountPunishmentLiftedEvent.class));
+            Map.entry(ACCOUNT_UNMUTED, AccountPunishmentLiftedEvent.class),
+            Map.entry(USER_BLOCKED, UserBlockedEvent.class),
+            Map.entry(ANNOUNCEMENT_POPUP, AnnouncementPopupEvent.class));
 
     private NotificationEventTypes() {
     }

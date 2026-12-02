@@ -14,7 +14,8 @@ public final class ModerationLogConverter {
 
     public static AdminLogItem toAdminItem(ModerationLog row, UserBrief operator) {
         return new AdminLogItem(row.getId(), toOperatorSummary(row.getOperatorId(), operator),
-                row.getAction(), row.getTargetType(), row.getTargetId(), row.getDetail(), row.getCreatedAt());
+                row.getAction(), row.getTargetType(), row.getTargetId(), row.getDetail(), row.getCreatedAt(),
+                row.getStatus() == null ? "SUCCESS" : row.getStatus(), row.getError());
     }
 
     /**

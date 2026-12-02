@@ -14,33 +14,71 @@ import com.stellarloft.identity.service.AccountExportService;
 import com.stellarloft.identity.api.ExportStatus;
 import com.stellarloft.common.api.BizException;
 import com.stellarloft.common.api.ErrorCode;
-import lombok.RequiredArgsConstructor;
+import com.stellarloft.identity.entity.User;
+import com.stellarloft.identity.map.UserMapper;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.core.io.FileSystemResource;
 import org.springframework.core.io.ByteArrayResource;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
 
 /** 导出任务编排。最新一条任务代表当前用户可查看的状态。 */
 @Slf4j
 @Service
-@RequiredArgsConstructor
 public class AccountExportServiceImpl implements AccountExportService {
 
     private final AccountExportMapper exportMapper;
     private final AccountExportProcessor processor;
     private final ExportArchiveStore archiveStore;
     private final AccountExportProperties properties;
+    private final UserMapper userMapper;
+    private final Executor executor;
+    private final TransactionTemplate transaction;
+
+    public AccountExportServiceImpl(AccountExportMapper exportMapper, AccountExportProcessor processor,
+                                    ExportArchiveStore archiveStore, AccountExportProperties properties,
+                                    UserMapper userMapper, @Qualifier("accountExportExecutor") Executor executor,
+                                    PlatformTransactionManager transactionManager) {
+        this.exportMapper = exportMapper;
+        this.processor = processor;
+        this.archiveStore = archiveStore;
+        this.properties = properties;
+        this.userMapper = userMapper;
+        this.executor = executor;
+        this.transaction = new TransactionTemplate(transactionManager);
+        this.transaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        this.transaction.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
+    }
 
     @Override
-    @Transactional
     public AccountExportRequestResponse request(Long userId) {
+        AccountExport row = transaction.execute(status -> createPendingExport(userId));
+        try {
+            executor.execute(() -> processor.process(row.getId(), userId));
+        } catch (RejectedExecutionException e) {
+            transaction.executeWithoutResult(status -> exportMapper.markRejected(row.getId(), LocalDateTime.now()));
+            throw new BizException(ErrorCode.TOO_MANY_REQUESTS, "导出服务繁忙，请稍后重试");
+        }
+        log.info("账号导出发起: exportId={}, userId={}", row.getId(), userId);
+        return AccountExportConverter.toRequest(row);
+    }
+
+    private AccountExport createPendingExport(Long userId) {
+        User user = userMapper.selectByIdForUpdate(userId);
+        if (user == null || !User.STATUS_ACTIVE.equals(user.getStatus())) {
+            throw new BizException(ErrorCode.ACCOUNT_DISABLED);
+        }
         cleanupExpired(userId);
         Long openCount = exportMapper.selectCount(new LambdaQueryWrapper<AccountExport>()
                 .eq(AccountExport::getUserId, userId)
@@ -55,9 +93,7 @@ public class AccountExportServiceImpl implements AccountExportService {
         row.setStatus(ExportStatus.PENDING);
         row.setCreatedAt(LocalDateTime.now());
         exportMapper.insert(row);
-        processor.process(row.getId(), userId);
-        log.info("账号导出发起: exportId={}, userId={}", row.getId(), userId);
-        return AccountExportConverter.toRequest(row);
+        return row;
     }
 
     @Override

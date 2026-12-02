@@ -9,13 +9,17 @@ import com.alibaba.csp.sentinel.adapter.gateway.common.api.GatewayApiDefinitionM
 import com.alibaba.csp.sentinel.adapter.gateway.common.rule.GatewayFlowRule;
 import com.alibaba.csp.sentinel.adapter.gateway.common.rule.GatewayRuleManager;
 import com.alibaba.csp.sentinel.adapter.gateway.sc.callback.BlockRequestHandler;
+import com.alibaba.csp.sentinel.adapter.gateway.sc.MethodAwareSentinelGatewayFilter;
 import com.alibaba.csp.sentinel.slots.block.flow.FlowException;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.runner.ReactiveWebApplicationContextRunner;
 import org.springframework.core.env.Environment;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.codec.ServerCodecConfigurer;
@@ -75,9 +79,29 @@ class GatewaySentinelRuleTest {
 
         assertThat(exchange.getResponse().getStatusCode()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
         String body = exchange.getResponse().getBodyAsString().block();
-        assertThat(body).contains("\"code\":429")
-                .contains("\"message\":\"请求过于频繁，请稍后重试\"")
+        assertThat(body).contains("\"code\":30002")
+                .contains("\"message\":\"请求过于频繁，请稍后再试\"")
                 .contains("\"data\":null");
+    }
+
+    @Test
+    void writeEngagementApiGroupCoversTagFollow() throws Exception {
+        // 标签关注（V52）是写操作：必须落在 stellar_write_engagement_api 组里，
+        // 否则它只受公共读限流约束，刷关注无法被单独限制（设计文档 7.3 第 8 步）。
+        ClassPathResource resource = new ClassPathResource("sentinel/stellar-gateway-gw-api-rules.json");
+        JsonNode groups = new ObjectMapper().readTree(resource.getInputStream());
+        JsonNode writeGroup = null;
+        for (JsonNode group : groups) {
+            if ("stellar_write_engagement_api".equals(group.path("apiName").asText())) {
+                writeGroup = group;
+            }
+        }
+        assertThat(writeGroup).as("stellar_write_engagement_api 组必须存在").isNotNull();
+        List<String> patterns = new java.util.ArrayList<>();
+        writeGroup.path("predicateItems").forEach(item -> patterns.add(item.path("pattern").asText()));
+        assertThat(patterns).contains("/api/tags/*/follow");
+        // 同组既有写接口不能被顺手删掉
+        assertThat(patterns).contains("/api/posts/*/like", "/api/posts/*/favorite");
     }
 
     @Test
@@ -197,12 +221,30 @@ class GatewaySentinelRuleTest {
                         SentinelGatewayConfig config = context.getBean(SentinelGatewayConfig.class);
                         config.loadBaselineRulesIfEmpty(context);
 
+                        var filter = context.getBean(MethodAwareSentinelGatewayFilter.class);
+                        assertThat(filter.pickMatchingApiDefinitions(MockServerWebExchange.from(
+                                MockServerHttpRequest.get("/api/posts").build())))
+                                .contains("stellar_public_read_api");
+                        assertThat(filter.pickMatchingApiDefinitions(MockServerWebExchange.from(
+                                MockServerHttpRequest.post("/api/posts").build())))
+                                .doesNotContain("stellar_public_read_api");
+                        assertThat(filter.pickMatchingApiDefinitions(MockServerWebExchange.from(
+                                MockServerHttpRequest.delete("/api/account/sessions/42").build())))
+                                .contains("stellar_account_sensitive_api");
+                        assertThat(filter.pickMatchingApiDefinitions(MockServerWebExchange.from(
+                                MockServerHttpRequest.get("/api/conversations/42/messages").build())))
+                                .doesNotContain("stellar_write_engagement_api");
+                        assertThat(filter.pickMatchingApiDefinitions(MockServerWebExchange.from(
+                                MockServerHttpRequest.post("/api/conversations/42/messages").build())))
+                                .contains("stellar_write_engagement_api");
+
                         assertThat(GatewayApiDefinitionManager.getApiDefinitions())
                                 .extracting(ApiDefinition::getApiName)
                                 .containsExactlyInAnyOrder(
                                         "stellar_auth_api",
                                         "stellar_upload_api",
                                         "stellar_sse_api",
+                                        "stellar_account_sensitive_api",
                                         "stellar_write_engagement_api",
                                         "stellar_public_read_api");
                         assertThat(GatewayRuleManager.getRules())

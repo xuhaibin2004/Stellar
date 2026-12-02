@@ -2,6 +2,7 @@ package com.stellarloft.governance.listener;
 
 import com.stellarloft.common.outbox.OutboxWriter;
 import com.stellarloft.governance.event.AccountPunishedEvent;
+import com.stellarloft.governance.event.AnnouncementPopupEvent;
 import com.stellarloft.governance.event.ContentModeratedEvent;
 import com.stellarloft.governance.event.ContentReviewedEvent;
 import com.stellarloft.governance.event.ReportResolvedEvent;
@@ -41,5 +42,12 @@ public class NotificationEventForwarder {
     public void onAccountPunished(AccountPunishedEvent event) {
         outboxWriter.append("governance", "NOTIFICATION_EVENT", NotificationEventTypes.ACCOUNT_PUNISHED,
                 "notif:user:" + event.recipientId(), event);
+    }
+
+    @EventListener
+    public void onAnnouncementPopup(AnnouncementPopupEvent event) {
+        // 强制弹窗不写 t_notification 扩散：聚合键用公告 ID，通知服务经 Redis Pub/Sub 全站 SSE 广播
+        outboxWriter.append("governance", "NOTIFICATION_EVENT", NotificationEventTypes.ANNOUNCEMENT_POPUP,
+                "announcement:" + event.announcementId(), event);
     }
 }

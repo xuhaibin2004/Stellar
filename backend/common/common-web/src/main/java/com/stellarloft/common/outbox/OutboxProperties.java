@@ -3,6 +3,7 @@ package com.stellarloft.common.outbox;
 import lombok.Getter;
 import lombok.Setter;
 import org.springframework.boot.context.properties.ConfigurationProperties;
+import java.util.List;
 
 /**
  * 事务性 Outbox 投递参数。
@@ -38,4 +39,7 @@ public class OutboxProperties {
 
     /** 健康检查：最老 PENDING 超过该分钟数转 DOWN */
     private int healthPendingMinutes = 10;
+
+    /** Health probe scope, configured per service with the local producer name. */
+    private List<String> healthProducers = List.of();
 }

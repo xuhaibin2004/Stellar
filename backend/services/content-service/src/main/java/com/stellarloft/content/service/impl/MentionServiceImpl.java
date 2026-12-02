@@ -1,6 +1,7 @@
 package com.stellarloft.content.service.impl;
 
 import com.stellarloft.content.domain.service.MentionParser;
+import com.stellarloft.common.metrics.BlockMetrics;
 import com.stellarloft.identity.api.BlockPair;
 import com.stellarloft.content.event.MentionEvent;
 import com.stellarloft.content.service.MentionService;
@@ -120,8 +121,16 @@ public class MentionServiceImpl implements MentionService {
             }
             Set<BlockPair> blocks = blockedPairs == null ? Set.of() : blockedPairs;
             List<Long> visibleRecipients = recipients.stream()
-                    .filter(recipientId -> !blocks.contains(new BlockPair(recipientId, actorId))
-                            && !blocks.contains(new BlockPair(actorId, recipientId)))
+                    .filter(recipientId -> {
+                        boolean recipientBlocksActor = blocks.contains(new BlockPair(recipientId, actorId));
+                        boolean actorBlocksRecipient = blocks.contains(new BlockPair(actorId, recipientId));
+                        if (recipientBlocksActor || actorBlocksRecipient) {
+                            BlockMetrics.recordIntercepted("content", "mention",
+                                    recipientBlocksActor, actorBlocksRecipient);
+                            return false;
+                        }
+                        return true;
+                    })
                     .toList();
             if (visibleRecipients.isEmpty()) {
                 return;

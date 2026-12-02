@@ -3,6 +3,7 @@ package com.stellarloft.identity.listener;
 import com.stellarloft.common.outbox.OutboxWriter;
 import com.stellarloft.identity.event.AccountPunishmentLiftedEvent;
 import com.stellarloft.identity.event.BadgeAwardedEvent;
+import com.stellarloft.identity.event.UserBlockedEvent;
 import com.stellarloft.identity.event.UserFollowedEvent;
 import com.stellarloft.identity.event.UserSessionsRevokedEvent;
 import com.stellarloft.notification.api.NotificationEventTypes;
@@ -35,6 +36,14 @@ public class NotificationEventForwarder {
     public void onUserSessionsRevoked(UserSessionsRevokedEvent event) {
         outboxWriter.append("identity", "SSE_DISCONNECT", "SSE_DISCONNECT",
                 "user:" + event.userId(), event);
+    }
+
+    @EventListener
+    public void onUserBlocked(UserBlockedEvent event) {
+        if (event != null && event.blockerId() != null) {
+            outboxWriter.append("identity", "NOTIFICATION_EVENT", NotificationEventTypes.USER_BLOCKED,
+                    "notif:user:" + event.blockerId(), event);
+        }
     }
 
     /**

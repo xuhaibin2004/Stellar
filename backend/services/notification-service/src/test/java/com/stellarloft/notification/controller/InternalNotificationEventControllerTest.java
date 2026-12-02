@@ -1,16 +1,20 @@
 package com.stellarloft.notification.controller;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import com.stellarloft.common.api.ApiResponse;
 import com.stellarloft.common.outbox.InboxGuard;
 import com.stellarloft.content.event.CommentCreatedEvent;
 import com.stellarloft.content.event.PostLikedEvent;
+import com.stellarloft.governance.event.AnnouncementPopupEvent;
 import com.stellarloft.identity.event.UserFollowedEvent;
 import com.stellarloft.notification.api.NotificationEventEnvelope;
 import com.stellarloft.notification.api.NotificationEventTypes;
 import com.stellarloft.notification.service.NotificationEventProcessor;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+
+import java.time.LocalDateTime;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -22,7 +26,7 @@ import static org.mockito.Mockito.verify;
 
 class InternalNotificationEventControllerTest {
 
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = new ObjectMapper().registerModule(new JavaTimeModule());
     private final NotificationEventProcessor processor = mock(NotificationEventProcessor.class);
     private final InboxGuard inboxGuard = mock(InboxGuard.class);
     private final InternalNotificationEventController controller =
@@ -52,6 +56,30 @@ class InternalNotificationEventControllerTest {
         assertThat(captor.getValue()).isInstanceOfSatisfying(CommentCreatedEvent.class,
                 event -> assertThat(event.recipientId()).isEqualTo(22L));
         verify(inboxGuard).execute(eq("notification"), eq("event-1"), any(Runnable.class));
+    }
+
+    @Test
+    void processesAnnouncementPopupEventWithDeserializedRecord() throws Exception {
+        letInboxRun();
+        AnnouncementPopupEvent source = new AnnouncementPopupEvent(1L, "维护公告", "摘要", "# 正文",
+                "IMPORTANT", true, LocalDateTime.now(), null);
+        NotificationEventEnvelope envelope = new NotificationEventEnvelope(
+                "event-9", NotificationEventTypes.ANNOUNCEMENT_POPUP, objectMapper.writeValueAsString(source));
+
+        ApiResponse<Boolean> response = controller.forward(envelope);
+
+        assertThat(response.code()).isZero();
+        assertThat(response.data()).isTrue();
+        ArgumentCaptor<Object> captor = ArgumentCaptor.forClass(Object.class);
+        verify(processor).process(eq(NotificationEventTypes.ANNOUNCEMENT_POPUP), captor.capture());
+        assertThat(captor.getValue()).isInstanceOfSatisfying(AnnouncementPopupEvent.class,
+                event -> {
+                    assertThat(event.announcementId()).isEqualTo(1L);
+                    assertThat(event.title()).isEqualTo("维护公告");
+                    assertThat(event.pinned()).isTrue();
+                    assertThat(event.publishedAt()).isEqualTo(source.publishedAt());
+                });
+        verify(inboxGuard).execute(eq("notification"), eq("event-9"), any(Runnable.class));
     }
 
     @Test

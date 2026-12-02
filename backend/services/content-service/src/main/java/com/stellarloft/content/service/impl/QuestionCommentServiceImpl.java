@@ -111,6 +111,7 @@ public class QuestionCommentServiceImpl implements QuestionCommentService {
         var level = userService.levelOf(authorId);
         String content = normalizeContent(request.content());
         sensitiveWordChecker.assertClean(content);
+        contentQuotaService.checkAvailable(authorId, level, QuotaType.COMMENT);
         commentRateLimiter.tryAcquire(authorId);
 
         record CreatedQuestionComment(QuestionComment saved, Long parentAuthorId) {
@@ -170,11 +171,15 @@ public class QuestionCommentServiceImpl implements QuestionCommentService {
                                                             String sort, Long viewerId) {
         // 问题不可见则评论不可见；锁定问题不拦阅读
         questionService.requirePublishedRef(questionId);
+        List<Long> blockedIds = viewerId == null ? List.of() : userService.listBlockedRelationIds(viewerId);
 
         // 得分列是计算表达式 (upvote_count - downvote_count)，QueryWrapper 字符串列原样拼接不转义，括号写全
         QueryWrapper<QuestionComment> wrapper = new QueryWrapper<>();
         wrapper.eq("question_id", questionId).isNull("root_id");
         ContentVisibility.applyCommentAuthorVisible(wrapper, viewerId);
+        if (!blockedIds.isEmpty()) {
+            wrapper.notIn("author_id", blockedIds);
+        }
         if ("score".equalsIgnoreCase(sort)) {
             wrapper.orderByDesc("(upvote_count - downvote_count)")
                     .orderByAsc("created_at")
@@ -185,7 +190,7 @@ public class QuestionCommentServiceImpl implements QuestionCommentService {
             wrapper.orderByAsc("created_at").orderByAsc("id");
         }
         Page<QuestionComment> result = questionCommentMapper.selectPage(new Page<>(page, pageSize), wrapper);
-        List<QuestionCommentView> views = assemble(result.getRecords(), true, viewerId);
+        List<QuestionCommentView> views = assemble(result.getRecords(), true, viewerId, blockedIds);
         return new PageResult<>(views, (int) result.getTotal(), (int) result.getCurrent(), (int) result.getSize());
     }
 
@@ -197,13 +202,21 @@ public class QuestionCommentServiceImpl implements QuestionCommentService {
             throw new BizException(ErrorCode.NOT_FOUND, "评论不存在");
         }
         questionService.requirePublishedRef(root.getQuestionId());
+        List<Long> blockedIds = viewerId == null ? List.of() : userService.listBlockedRelationIds(viewerId);
+        if (root.getAuthorId() != null && blockedIds.contains(root.getAuthorId())) {
+            // 父评论已因互黑隐藏：不再返回其回复，避免泄漏孤儿回复
+            return new PageResult<>(List.of(), 0, page, pageSize);
+        }
 
         LambdaQueryWrapper<QuestionComment> wrapper = new LambdaQueryWrapper<>();
         wrapper.eq(QuestionComment::getRootId, rootId);
         ContentVisibility.applyCommentAuthorVisible(wrapper, viewerId);
+        if (!blockedIds.isEmpty()) {
+            wrapper.notIn(QuestionComment::getAuthorId, blockedIds);
+        }
         wrapper.orderByAsc(QuestionComment::getCreatedAt).orderByAsc(QuestionComment::getId);
         Page<QuestionComment> result = questionCommentMapper.selectPage(new Page<>(page, pageSize), wrapper);
-        List<QuestionCommentView> views = assemble(result.getRecords(), false, viewerId);
+        List<QuestionCommentView> views = assemble(result.getRecords(), false, viewerId, blockedIds);
         return new PageResult<>(views, (int) result.getTotal(), (int) result.getCurrent(), (int) result.getSize());
     }
 
@@ -322,12 +335,13 @@ public class QuestionCommentServiceImpl implements QuestionCommentService {
      * @param withReplies true 时额外查一次 root_id IN (...) 取全部回复，在内存分组并截取前 3 条
      * @param viewerId    登录查看者 ID（可空）；非空时一次批量 IN 查 myVote，禁 N+1
      */
-    private List<QuestionCommentView> assemble(List<QuestionComment> rows, boolean withReplies, Long viewerId) {
+    private List<QuestionCommentView> assemble(List<QuestionComment> rows, boolean withReplies, Long viewerId,
+                                               List<Long> blockedIds) {
         if (rows.isEmpty()) {
             return List.of();
         }
         Map<Long, List<QuestionComment>> repliesByRoot = withReplies
-                ? loadReplies(rows.stream().map(QuestionComment::getId).toList(), viewerId)
+                ? loadReplies(rows.stream().map(QuestionComment::getId).toList(), viewerId, blockedIds)
                 : Map.of();
 
         // 一次批量取昵称：评论作者 + 被回复者（replyToUser 只展示昵称）
@@ -397,10 +411,15 @@ public class QuestionCommentServiceImpl implements QuestionCommentService {
     }
 
     /** 一次查询取回给定顶级评论下的全部回复（按时间升序），按 rootId 分组；作者封禁的回复与列表同口径过滤 */
-    private Map<Long, List<QuestionComment>> loadReplies(Collection<Long> rootIds, Long viewerId) {
+    private Map<Long, List<QuestionComment>> loadReplies(Collection<Long> rootIds, Long viewerId,
+                                                         List<Long> blockedIds) {
         LambdaQueryWrapper<QuestionComment> wrapper = new LambdaQueryWrapper<QuestionComment>()
                 .in(QuestionComment::getRootId, rootIds);
         ContentVisibility.applyCommentAuthorVisible(wrapper, viewerId);
+        if (blockedIds != null && !blockedIds.isEmpty()) {
+            // 预览前 3 条与 replyCount 都基于这份结果，必须同口径排除互黑作者
+            wrapper.notIn(QuestionComment::getAuthorId, blockedIds);
+        }
         List<QuestionComment> replies = questionCommentMapper.selectList(wrapper
                 .orderByAsc(QuestionComment::getCreatedAt)
                 .orderByAsc(QuestionComment::getId));

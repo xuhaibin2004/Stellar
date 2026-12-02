@@ -54,7 +54,8 @@ public class QuestionController {
 
     @Operation(summary = "问题列表（游客）",
             description = "仅已发布；支持板块/标签/作者过滤、关键词搜索、最新/热门排序、已回答与已解决筛选；"
-                    + "following=true 只看关注的人（需登录，未登录返回 401）")
+                    + "following=true 只看关注的人（需登录，未登录返回 401）；"
+                    + "followingTags=true 只看我关注标签的问题（需登录，与 following 互斥）")
     @GetMapping
     public ApiResponse<PageResult<QuestionListItemResponse>> list(
             @RequestParam(name = "page", defaultValue = "1")
@@ -75,9 +76,10 @@ public class QuestionController {
             @RequestParam(name = "answered", required = false) Boolean answered,
             @RequestParam(name = "solved", required = false) Boolean solved,
             @RequestParam(name = "following", defaultValue = "false") boolean following,
+            @RequestParam(name = "followingTags", defaultValue = "false") boolean followingTags,
             @AuthenticationPrincipal AuthPrincipal currentUser) {
         QuestionListQuery query = new QuestionListQuery(page, pageSize, boardId, tagId, authorId, keyword, sort,
-                answered, solved, following, currentUser == null ? null : currentUser.userId());
+                answered, solved, following, followingTags, currentUser == null ? null : currentUser.userId());
         return ApiResponse.ok(questionService.pagePublished(query));
     }
 

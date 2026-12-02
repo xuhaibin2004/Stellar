@@ -176,6 +176,48 @@ public class NotificationStreamService {
         }
     }
 
+    /**
+     * 全站广播一条 SSE 事件给所有实例的全部在线连接（如 announcement_popup 强制弹窗）。
+     *
+     * <p>有序列化失败只记 warn 并放弃：弹窗类广播由 pending-popups 查询兜底，不值得打断调用方。
+     */
+    public void broadcast(String event, Object payload) {
+        String data;
+        try {
+            data = objectMapper.writeValueAsString(payload);
+        } catch (JsonProcessingException e) {
+            log.warn("SSE {}事件广播序列化失败", event, e);
+            return;
+        }
+        SsePushPublisher publisher = pushPublisher.getIfAvailable();
+        if (publisher == null) {
+            deliverBroadcast(event, data);
+            return;
+        }
+        publisher.publishBroadcast(event, data);
+    }
+
+    /**
+     * 全站广播帧的本机扇出：投递给本实例全部在线连接，跨实例部分由 Redis Pub/Sub 复制。
+     *
+     * <p>既是 {@code stellar.redis.enabled=true} 时订阅端对 broadcast 帧的落地点，
+     * 也是无 Redis 时 {@link #broadcast} 的本地兜底。与 {@link #sendHeartbeat} 相同的
+     * 逐用户兜底隔离：单个用户入队失败只记 warn，绝不打断其余用户。
+     */
+    public void deliverBroadcast(String event, String data) {
+        for (Long userId : new HashMap<>(connections).keySet()) {
+            try {
+                for (ConnectionState state : snapshot(userId)) {
+                    if (!enqueue(state, event, data)) {
+                        evict(state);
+                    }
+                }
+            } catch (RuntimeException e) {
+                log.warn("SSE 全站广播入队失败: userId={}, err={}", userId, e.toString());
+            }
+        }
+    }
+
     public void disconnect(Long userId) {
         SsePushPublisher publisher = pushPublisher.getIfAvailable();
         if (publisher != null) {

@@ -5,6 +5,10 @@ import com.stellarloft.identity.map.LoginAuditMapper;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
+import java.time.Clock;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.mockito.ArgumentMatchers.any;
@@ -15,8 +19,13 @@ import static org.mockito.Mockito.when;
 
 class LoginAuditRecorderTest {
 
+    /** Asia/Shanghai 固定时钟：与改造后写入端统一时区口径一致（文档 5.3） */
+    private static final LocalDateTime NOW = LocalDateTime.of(2026, 11, 29, 3, 20);
+    private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
+
     private final LoginAuditMapper mapper = mock(LoginAuditMapper.class);
-    private final LoginAuditRecorder recorder = new LoginAuditRecorder(mapper);
+    private final LoginAuditRecorder recorder = new LoginAuditRecorder(mapper, Clock.fixed(
+            NOW.atZone(ZONE).toInstant(), ZONE));
 
     private LoginAudit captured() {
         ArgumentCaptor<LoginAudit> captor = ArgumentCaptor.forClass(LoginAudit.class);
@@ -36,7 +45,7 @@ class LoginAuditRecorderTest {
         assertThat(row.getResult()).isEqualTo(LoginAuditRecorder.FAILED);
         assertThat(row.getReason()).isEqualTo("BAD_CREDENTIALS");
         assertThat(row.getClientIp()).isEqualTo("203.0.113.7");
-        assertThat(row.getCreatedAt()).isNotNull();
+        assertThat(row.getCreatedAt()).isEqualTo(NOW);
     }
 
     @Test

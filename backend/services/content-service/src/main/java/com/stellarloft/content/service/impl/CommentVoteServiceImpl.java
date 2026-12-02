@@ -24,6 +24,7 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.support.TransactionTemplate;
+import com.stellarloft.content.support.DeadlockRetrySupport;
 
 /**
  * 帖子评论投票实现：镜像 {@code AnswerCommentVoteCmdExe} 的条件 SQL / 幂等 / 切换 / 自投校验，
@@ -72,7 +73,7 @@ public class CommentVoteServiceImpl implements CommentVoteService {
     @Override
     public CommentVoteResponse upvote(Long commentId, Long userId) {
         Target target = validate(commentId, userId, true);
-        return readCommittedTx.execute(status -> {
+        return DeadlockRetrySupport.execute(readCommittedTx, status -> {
             boolean changed = applyUpvote(commentId, userId);
             if (changed) {
                 eventPublisher.publishEvent(new CommentVotedEvent(
@@ -90,7 +91,7 @@ public class CommentVoteServiceImpl implements CommentVoteService {
     @Override
     public CommentVoteResponse cancelUpvote(Long commentId, Long userId) {
         validate(commentId, userId, false);
-        return readCommittedTx.execute(status -> {
+        return DeadlockRetrySupport.execute(readCommittedTx, status -> {
             boolean changed = commentVoteMapper.deleteUpvote(commentId, userId) > 0;
             if (changed) {
                 commentMapper.adjustVoteCount(commentId, -1, 0);
@@ -103,7 +104,7 @@ public class CommentVoteServiceImpl implements CommentVoteService {
     @Override
     public CommentVoteResponse downvote(Long commentId, Long userId) {
         validate(commentId, userId, true);
-        return readCommittedTx.execute(status -> {
+        return DeadlockRetrySupport.execute(readCommittedTx, status -> {
             boolean changed = applyDownvote(commentId, userId);
             if (changed) {
                 log.info("帖子评论投票: commentId={}, userId={}, vote={}", commentId, userId, VOTE_DOWN);
@@ -115,7 +116,7 @@ public class CommentVoteServiceImpl implements CommentVoteService {
     @Override
     public CommentVoteResponse cancelDownvote(Long commentId, Long userId) {
         validate(commentId, userId, false);
-        return readCommittedTx.execute(status -> {
+        return DeadlockRetrySupport.execute(readCommittedTx, status -> {
             boolean changed = commentVoteMapper.deleteDownvote(commentId, userId) > 0;
             if (changed) {
                 commentMapper.adjustVoteCount(commentId, 0, -1);

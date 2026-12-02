@@ -27,6 +27,10 @@ import static org.assertj.core.api.Assertions.assertThat;
                 "stellar.redis.enabled=false",
                 "spring.flyway.enabled=false",
                 "spring.task.scheduling.enabled=false",
+                // 冒烟环境没有 governance 服务：保留一次必然失败的启动首拉（证明 Feign Supplier 已接线），
+                // 但关掉退避重试与周期对账，避免测试日志刷屏与不确定时序
+                "stellar.moderation.sensitive-lexicon.sync-enabled=false",
+                "stellar.moderation.sensitive-lexicon.startup-retries=false",
                 "spring.datasource.url=jdbc:h2:mem:view_daily_mapper;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
                 "spring.datasource.driver-class-name=org.h2.Driver",
                 "spring.datasource.username=sa",

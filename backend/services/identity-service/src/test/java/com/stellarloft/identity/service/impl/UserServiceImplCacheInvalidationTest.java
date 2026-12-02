@@ -1,6 +1,7 @@
 package com.stellarloft.identity.service.impl;
 
 import com.stellarloft.common.cache.UserSnapshotCache;
+import com.stellarloft.identity.domain.service.SensitiveContentGuard;
 import com.stellarloft.identity.entity.User;
 import com.stellarloft.identity.map.ReputationLogMapper;
 import com.stellarloft.identity.map.UserFollowMapper;
@@ -57,6 +58,7 @@ class UserServiceImplCacheInvalidationTest {
                 mock(BlockService.class),
                 mock(UserTokenService.class),
                 cache,
-                mock(UserPunishmentExpiryService.class));
+                mock(UserPunishmentExpiryService.class),
+                mock(SensitiveContentGuard.class));
     }
 }

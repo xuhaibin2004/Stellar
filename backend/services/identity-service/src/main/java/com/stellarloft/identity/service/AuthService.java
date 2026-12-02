@@ -6,6 +6,7 @@ import com.stellarloft.identity.vo.LoginUserResponse;
 import com.stellarloft.identity.dto.RefreshRequest;
 import com.stellarloft.identity.dto.RegisterRequest;
 import com.stellarloft.identity.vo.RegisterResponse;
+import com.stellarloft.identity.domain.service.SensitiveContentGuard;
 import com.stellarloft.identity.dto.LogoutRequest;
 import com.stellarloft.identity.dto.TwoFactorEnrollEnableRequest;
 import com.stellarloft.identity.vo.TwoFactorEnrollEnableResponse;
@@ -59,6 +60,8 @@ public class AuthService {
     private final LoginAuditRecorder loginAuditRecorder;
     private final RegistrationService registrationService;
     private final TransactionTemplate transactionTemplate;
+    /** 身份域文本防线：注册用户名 / 昵称 / 简介 / 技术栈（阶段四接入动态词库） */
+    private final SensitiveContentGuard sensitiveContentGuard;
 
     /**
      * 账号不存在时用来「陪跑」一次 BCrypt 的哑哈希：让「账号不存在」与「密码错误」耗时同量级，
@@ -86,7 +89,8 @@ public class AuthService {
                        LoginRateLimiter loginRateLimiter, TwoFactorService twoFactorService,
                        TokenRevocationStore revocationStore, LoginAuditRecorder loginAuditRecorder,
                        RegistrationService registrationService,
-                       TransactionTemplate transactionTemplate) {
+                       TransactionTemplate transactionTemplate,
+                       SensitiveContentGuard sensitiveContentGuard) {
         this.userService = userService;
         this.userTokenService = userTokenService;
         this.passwordEncoder = passwordEncoder;
@@ -99,6 +103,7 @@ public class AuthService {
         this.loginAuditRecorder = loginAuditRecorder;
         this.registrationService = registrationService;
         this.transactionTemplate = transactionTemplate;
+        this.sensitiveContentGuard = sensitiveContentGuard;
         this.dummyPasswordHash = passwordEncoder.encode(java.util.UUID.randomUUID().toString());
     }
 
@@ -118,6 +123,9 @@ public class AuthService {
 
         // 策略与验证码都在事务外：验证码错误不该占用数据库连接
         boolean emailProven = registrationService.assertRegistrationAllowed(email, phone, request.emailCode());
+        // 敏感词必须在 verifyEmailCode **之前**：后者会消耗一次验证码尝试次数（max-verify-attempts=5），
+        // 若排在它后面，用户会因为「用户名含敏感词」被白白烧掉一次机会，改名重试几次就把码烧光了。
+        sensitiveContentGuard.assertClean(username);
         registrationService.verifyEmailCode(email, request.emailCode());
 
         // BCrypt 是 CPU 密集操作，放在事务外，避免持有数据库连接等待哈希

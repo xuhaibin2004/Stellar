@@ -50,12 +50,14 @@ class NotificationDigestServiceImplTest {
         NotificationDigestItem item = new NotificationDigestItem();
         item.setGroupKey(group.groupKey().name());
         item.setItemCount(group.itemCount());
+        item.setQuestionId(group.questionId());
         item.setAnswerId(group.answerId());
         item.setAnswerCommentId(group.answerCommentId());
         item.setQuestionCommentId(group.questionCommentId());
         NotificationDigestItemResponse response = NotificationDigestConverter.toItem(item);
         assertThat(response.answerCommentId()).isEqualTo(44L);
         assertThat(response.questionCommentId()).isNull();
+        assertThat(response.targetPath()).isEqualTo("/questions/22?answerComment=44#answer-33");
     }
 
     @Test

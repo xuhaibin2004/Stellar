@@ -24,7 +24,9 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.SimpleTransactionStatus;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.time.Clock;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.Collection;
 import java.util.Set;
 
@@ -69,7 +71,8 @@ class MessageServiceImplBlockGuardTest {
 
         service = new MessageServiceImpl(conversationMapper, messageMapper, userFacade, blockFacade,
                 mock(SensitiveContentGuard.class), mock(MessageRateLimiter.class),
-                mock(ApplicationEventPublisher.class), new TransactionTemplate(txManager));
+                mock(ApplicationEventPublisher.class), new TransactionTemplate(txManager),
+                Clock.system(ZoneId.of("Asia/Shanghai")));
 
         when(userFacade.requireActiveUser(any()))
                 .thenAnswer(inv -> new UserBrief(inv.getArgument(0), "u", "U", null, "USER"));

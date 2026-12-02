@@ -59,8 +59,10 @@ public class FollowController {
             @Min(value = 1, message = "page 至少为 1") int page,
             @RequestParam(name = "pageSize", defaultValue = "10")
             @Min(value = 1, message = "pageSize 至少为 1")
-            @Max(value = 50, message = "pageSize 最多 50") int pageSize) {
-        return ApiResponse.ok(followService.pageFollowers(id, page, pageSize));
+            @Max(value = 50, message = "pageSize 最多 50") int pageSize,
+            @AuthenticationPrincipal AuthPrincipal currentUser) {
+        return ApiResponse.ok(followService.pageFollowers(id, page, pageSize,
+                currentUser == null ? null : currentUser.userId()));
     }
 
     @Operation(summary = "关注列表（游客）", description = "按关注时间倒序；用户不存在返回 404")
@@ -71,7 +73,9 @@ public class FollowController {
             @Min(value = 1, message = "page 至少为 1") int page,
             @RequestParam(name = "pageSize", defaultValue = "10")
             @Min(value = 1, message = "pageSize 至少为 1")
-            @Max(value = 50, message = "pageSize 最多 50") int pageSize) {
-        return ApiResponse.ok(followService.pageFollowing(id, page, pageSize));
+            @Max(value = 50, message = "pageSize 最多 50") int pageSize,
+            @AuthenticationPrincipal AuthPrincipal currentUser) {
+        return ApiResponse.ok(followService.pageFollowing(id, page, pageSize,
+                currentUser == null ? null : currentUser.userId()));
     }
 }

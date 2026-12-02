@@ -7,8 +7,10 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import java.time.Clock;
 import java.time.Duration;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThatCode;
@@ -24,6 +26,10 @@ import static org.mockito.Mockito.when;
 
 class IdentityDataCleanupJobTest {
 
+    /** Asia/Shanghai 固定时钟：清理 cutoff 由时钟决定，断言精确值（文档 5.3 时区统一） */
+    private static final LocalDateTime NOW = LocalDateTime.of(2026, 11, 29, 3, 20);
+    private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
+
     private final UserTokenMapper userTokenMapper = mock(UserTokenMapper.class);
     private final LoginAuditMapper loginAuditMapper = mock(LoginAuditMapper.class);
     @SuppressWarnings("unchecked")
@@ -31,7 +37,8 @@ class IdentityDataCleanupJobTest {
     private final RedisLeaseLock leaseLock = mock(RedisLeaseLock.class);
     private final RedisLeaseLock.Lease lease = mock(RedisLeaseLock.Lease.class);
     private final IdentityDataCleanupJob job = new IdentityDataCleanupJob(
-            userTokenMapper, loginAuditMapper, lockProvider);
+            userTokenMapper, loginAuditMapper, lockProvider, Clock.fixed(
+            NOW.atZone(ZONE).toInstant(), ZONE));
 
     @Test
     void deletesExpiredAndRevokedTokensAndOldAudits() {
@@ -39,9 +46,9 @@ class IdentityDataCleanupJobTest {
 
         job.cleanup();
 
-        verify(userTokenMapper).deleteExpired(any(LocalDateTime.class), eq(500));
-        verify(userTokenMapper).deleteRevoked(any(LocalDateTime.class), eq(500));
-        verify(loginAuditMapper).deleteOlderThan(any(LocalDateTime.class), eq(500));
+        verify(userTokenMapper).deleteExpired(eq(NOW.minusDays(7)), eq(500));
+        verify(userTokenMapper).deleteRevoked(eq(NOW.minusDays(7)), eq(500));
+        verify(loginAuditMapper).deleteOlderThan(eq(NOW.minusDays(30)), eq(500));
         verify(lease).close();
     }
 

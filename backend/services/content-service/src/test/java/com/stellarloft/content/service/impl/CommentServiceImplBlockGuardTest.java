@@ -32,6 +32,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -116,6 +117,22 @@ class CommentServiceImplBlockGuardTest {
         order.verify(userFacade).checkBlockedPairs(any());
         order.verify(rateLimiter).tryAcquire(AUTHOR);
         order.verify(quotaService).reserve(anyLong(), any(), any());
+    }
+
+    @Test
+    void exhaustedQuotaFailsBeforeRateLimitWindowIsConsumed() {
+        doThrow(new BizException(ErrorCode.TOO_MANY_REQUESTS, "已达今日评论配额"))
+                .when(quotaService).checkAvailable(anyLong(), any(), any());
+
+        assertThatThrownBy(() -> service.create(POST_ID, AUTHOR, new CommentCreateRequest("hi", null)))
+                .isInstanceOf(BizException.class)
+                .satisfies(e -> assertThat(((BizException) e).getErrorCode())
+                        .isEqualTo(ErrorCode.TOO_MANY_REQUESTS));
+
+        // 配额已满的用户不应被白扣 60 秒频控窗口
+        verify(rateLimiter, never()).tryAcquire(anyLong());
+        verify(quotaService, never()).reserve(anyLong(), any(), any());
+        verify(commentMapper, never()).insert(any(Comment.class));
     }
 
     @Test

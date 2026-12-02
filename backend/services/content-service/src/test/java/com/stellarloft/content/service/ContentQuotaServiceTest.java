@@ -65,6 +65,21 @@ class ContentQuotaServiceTest {
     }
 
     @Test
+    void quotaDayBoundaryFollowsShanghaiNotUtc() {
+        // 2026-11-24T16:30Z == 2026-11-25 00:30 Asia/Shanghai：UTC 日期仍是 24 日
+        ContentQuotaMapper edgeMapper = mock(ContentQuotaMapper.class);
+        Clock shanghaiEdge = Clock.fixed(Instant.parse("2026-11-24T16:30:00Z"), ZoneOffset.UTC);
+        ContentQuotaService edge = new ContentQuotaService(edgeMapper, shanghaiEdge);
+        when(edgeMapper.incrementIfBelow(7L, java.time.LocalDate.of(2026, 11, 25),
+                QuotaType.COMMENT.name(), 20)).thenReturn(1);
+
+        edge.reserve(7L, ReputationLevel.L1, QuotaType.COMMENT);
+
+        verify(edgeMapper).incrementIfBelow(7L, java.time.LocalDate.of(2026, 11, 25),
+                QuotaType.COMMENT.name(), 20);
+    }
+
+    @Test
     void overLimitThrowsExistingQuotaError() {
         when(mapper.incrementIfBelow(eq(7L), any(), eq(QuotaType.COMMENT.name()), eq(20))).thenReturn(0);
         when(mapper.insertInitial(eq(7L), any(), eq(QuotaType.COMMENT.name())))

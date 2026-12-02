@@ -1,5 +1,8 @@
 package com.stellarloft.content.service.impl;
 
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.stellarloft.common.cache.JsonCache;
+
 import com.stellarloft.common.api.BizException;
 import com.stellarloft.common.api.ErrorCode;
 import com.stellarloft.common.api.PageResult;
@@ -20,11 +23,12 @@ import com.stellarloft.content.domain.service.RecommendationInput;
 import com.stellarloft.content.domain.service.RecommendationReasonType;
 import com.stellarloft.content.domain.service.RecommendationScorer;
 import com.stellarloft.content.client.UserFacade;
-import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -39,12 +43,11 @@ import java.util.stream.Collectors;
 /**
  * 推荐服务实现：读时打分（互动 × 时间衰减 + 关注 / 兴趣信号），不落地分数、无后台任务。
  *
- * <p>推荐流每次最多 7 组查询：兴趣 2 + 拉黑 1 + 关注 1 + 候选 2 + 标签 1；
+ * <p>推荐流每次最多 7 组查询：兴趣 2 + 拉黑 1（identity RPC）+ 关注 1 + 候选 2 + 标签 1；
  * 相关推荐最多 4 组：源帖 1 + 源标签 1 + 候选 1 + 候选标签 1。
  * 候选池 ≤300、相关候选 ≤100，标签一律按 IN 批量取（禁止逐帖查标签）。
  */
 @Service
-@RequiredArgsConstructor
 @Slf4j
 public class RecommendationServiceImpl implements RecommendationService {
 
@@ -67,13 +70,43 @@ public class RecommendationServiceImpl implements RecommendationService {
     private static final int TOP_BOARDS = 3;
     private final RecommendationMapper recommendationMapper;
     private final UserFacade userService;
+    private final JsonCache cache;
+
+    public RecommendationServiceImpl(RecommendationMapper recommendationMapper, UserFacade userService) {
+        this(recommendationMapper, userService, null);
+    }
+
+    @Autowired
+    public RecommendationServiceImpl(RecommendationMapper recommendationMapper, UserFacade userService,
+                                     JsonCache cache) {
+        this.recommendationMapper = recommendationMapper;
+        this.userService = userService;
+        this.cache = cache;
+    }
 
     @Override
     public PageResult<RecommendedPostResponse> recommendedPosts(Long viewerId, int page, int pageSize) {
         if (viewerId == null) {
             throw new BizException(ErrorCode.UNAUTHORIZED);
         }
-        return pageOf(computeRecommendedPosts(viewerId), page, pageSize);
+        String key = cache == null ? null : cache.versionedKey("rec:feed", String.valueOf(viewerId));
+        List<RecommendedPostResponse> cached = cache == null ? null : cache.get(key,
+                new TypeReference<List<RecommendedPostResponse>>() { }).orElse(null);
+        boolean cacheHit = cached != null;
+        if (!cacheHit) {
+            cached = computeRecommendedPosts(viewerId);
+            if (cache != null) {
+                cache.put(key, cached, Duration.ofMinutes(2));
+            }
+        }
+        List<RecommendedPostResponse> visible = cached;
+        if (cacheHit) {
+            Set<Long> blocked = new HashSet<>(userService.listBlockedRelationIds(viewerId));
+            visible = cached.stream()
+                    .filter(item -> item.post().author() == null || !blocked.contains(item.post().author().id()))
+                    .toList();
+        }
+        return pageOf(visible, page, pageSize);
     }
 
     private List<RecommendedPostResponse> computeRecommendedPosts(Long viewerId) {
@@ -82,7 +115,7 @@ public class RecommendationServiceImpl implements RecommendationService {
 
         InterestProfile interest = loadInterest(viewerId, now.minusDays(INTEREST_WINDOW_DAYS));
         Set<Long> followees = new HashSet<>(userService.listFolloweeIds(viewerId));
-        List<Long> blockedIds = recommendationMapper.findBlockedIds(viewerId);
+        List<Long> blockedIds = userService.listBlockedRelationIds(viewerId);
 
         // 最新池 + 热池，按 ID 去重（先到先得：最新池优先保留）
         LinkedHashMap<Long, RecommendationPostRow> pool = new LinkedHashMap<>();
@@ -116,23 +149,35 @@ public class RecommendationServiceImpl implements RecommendationService {
     }
 
     @Override
-    public List<RelatedPostResponse> relatedPosts(Long postId, int limit) {
+    public List<RelatedPostResponse> relatedPosts(Long postId, int limit, Long viewerId) {
         int capped = Math.min(Math.max(limit, 1), RELATED_MAX_LIMIT);
-        return computeRelatedPosts(postId, RELATED_MAX_LIMIT).stream()
+        String key = cache == null ? null : cache.versionedKey("rec:related", postId.toString());
+        RecommendationSourceRow source = recommendationMapper.findSourcePost(postId);
+        if (source == null || !PostStatus.PUBLISHED.equals(source.getStatus())) {
+            throw new BizException(ErrorCode.NOT_FOUND, "帖子不存在");
+        }
+        List<RelatedPostResponse> candidates = cache == null ? null : cache.get(key,
+                new TypeReference<List<RelatedPostResponse>>() { }).orElse(null);
+        if (candidates == null) {
+            candidates = computeRelatedPosts(postId, source);
+            if (cache != null) {
+                cache.put(key, candidates, Duration.ofMinutes(10));
+            }
+        }
+        Set<Long> blocked = viewerId == null ? Set.of()
+                : new HashSet<>(userService.listBlockedRelationIds(viewerId));
+        return candidates.stream()
+                .filter(item -> item.post().author() == null || !blocked.contains(item.post().author().id()))
                 .limit(capped)
                 .toList();
     }
 
-    private List<RelatedPostResponse> computeRelatedPosts(Long postId, int limit) {
-        RecommendationSourceRow source = recommendationMapper.findSourcePost(postId);
-        // 只对已发布帖提供相关推荐；不存在 / 草稿 / 待审 / 驳回 / 隐藏统一 404（不泄漏存在性）
-        if (source == null || !PostStatus.PUBLISHED.equals(source.getStatus())) {
-            throw new BizException(ErrorCode.NOT_FOUND, "帖子不存在");
-        }
+    private List<RelatedPostResponse> computeRelatedPosts(Long postId, RecommendationSourceRow source) {
         LocalDateTime now = LocalDateTime.now();
         List<Long> sourceTagIds = recommendationMapper.findTagIdsByPostId(postId);
         List<RecommendationPostRow> candidates = recommendationMapper.findRelatedCandidates(
-                postId, source.getBoardId(), sourceTagIds, now.minusDays(RELATED_WINDOW_DAYS), RELATED_POOL);
+                postId, source.getBoardId(), sourceTagIds, now.minusDays(RELATED_WINDOW_DAYS),
+                List.of(), RELATED_POOL);
         if (candidates.isEmpty()) {
             return List.of();
         }
@@ -154,7 +199,6 @@ public class RecommendationServiceImpl implements RecommendationService {
                 .thenComparing(s -> s.row().getId(), Comparator.reverseOrder()));
 
         List<RelatedPostResponse> list = scored.stream()
-                .limit(limit)
                 .map(this::toRelated)
                 .toList();
         log.debug("相关推荐完成: postId={}, count={}", postId, list.size());

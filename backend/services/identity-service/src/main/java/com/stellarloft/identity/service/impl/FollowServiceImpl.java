@@ -6,8 +6,10 @@ import com.stellarloft.common.api.BizException;
 import com.stellarloft.common.api.ErrorCode;
 import com.stellarloft.common.api.PageResult;
 import com.stellarloft.common.cache.UserSnapshotCache;
+import com.stellarloft.common.metrics.BlockMetrics;
 import com.stellarloft.identity.listener.BadgeEvaluationEvent;
 import com.stellarloft.identity.api.BlockPair;
+import com.stellarloft.identity.api.BlockDirection;
 import com.stellarloft.identity.api.UserCard;
 import com.stellarloft.identity.converter.UserFollowConverter;
 import com.stellarloft.identity.entity.User;
@@ -153,12 +155,25 @@ public class FollowServiceImpl implements FollowService {
 
     @Override
     public PageResult<FollowUserResponse> pageFollowers(Long userId, int page, int pageSize) {
+        return pageFollowers(userId, page, pageSize, null);
+    }
+
+    @Override
+    public PageResult<FollowUserResponse> pageFollowers(Long userId, int page, int pageSize, Long viewerId) {
         requireUser(userId);
+        assertCanViewRelations(userId, viewerId, "对方已限制查看关注列表");
+        LambdaQueryWrapper<UserFollow> wrapper = new LambdaQueryWrapper<UserFollow>()
+                .eq(UserFollow::getFolloweeId, userId)
+                .orderByDesc(UserFollow::getCreatedAt)
+                .orderByDesc(UserFollow::getId);
+        if (viewerId != null) {
+            List<Long> blockedIds = blockService.listBlockedRelationIds(viewerId, 1000);
+            if (!blockedIds.isEmpty()) {
+                wrapper.notIn(UserFollow::getFollowerId, blockedIds);
+            }
+        }
         Page<UserFollow> result = userFollowMapper.selectPage(new Page<>(page, pageSize),
-                new LambdaQueryWrapper<UserFollow>()
-                        .eq(UserFollow::getFolloweeId, userId)
-                        .orderByDesc(UserFollow::getCreatedAt)
-                        .orderByDesc(UserFollow::getId));
+                wrapper);
         // 一次批量取用户信息（禁止 N+1）；关注者账号已注销时该条跳过
         Map<Long, UserCard> cards = userService.findCards(
                 result.getRecords().stream().map(UserFollow::getFollowerId).toList());
@@ -171,12 +186,25 @@ public class FollowServiceImpl implements FollowService {
 
     @Override
     public PageResult<FollowUserResponse> pageFollowing(Long userId, int page, int pageSize) {
+        return pageFollowing(userId, page, pageSize, null);
+    }
+
+    @Override
+    public PageResult<FollowUserResponse> pageFollowing(Long userId, int page, int pageSize, Long viewerId) {
         requireUser(userId);
+        assertCanViewRelations(userId, viewerId, "对方已限制查看关注列表");
+        LambdaQueryWrapper<UserFollow> wrapper = new LambdaQueryWrapper<UserFollow>()
+                .eq(UserFollow::getFollowerId, userId)
+                .orderByDesc(UserFollow::getCreatedAt)
+                .orderByDesc(UserFollow::getId);
+        if (viewerId != null) {
+            List<Long> blockedIds = blockService.listBlockedRelationIds(viewerId, 1000);
+            if (!blockedIds.isEmpty()) {
+                wrapper.notIn(UserFollow::getFolloweeId, blockedIds);
+            }
+        }
         Page<UserFollow> result = userFollowMapper.selectPage(new Page<>(page, pageSize),
-                new LambdaQueryWrapper<UserFollow>()
-                        .eq(UserFollow::getFollowerId, userId)
-                        .orderByDesc(UserFollow::getCreatedAt)
-                        .orderByDesc(UserFollow::getId));
+                wrapper);
         Map<Long, UserCard> cards = userService.findCards(
                 result.getRecords().stream().map(UserFollow::getFolloweeId).toList());
         List<FollowUserResponse> items = result.getRecords().stream()
@@ -187,6 +215,16 @@ public class FollowServiceImpl implements FollowService {
     }
 
     // ===== 内部辅助 =====
+
+    private void assertCanViewRelations(Long userId, Long viewerId, String message) {
+        if (viewerId != null && !viewerId.equals(userId)) {
+            BlockDirection direction = blockService.checkDirection(viewerId, userId);
+            if (direction != BlockDirection.NONE) {
+                BlockMetrics.recordIntercepted("identity", "follow_list", direction);
+                throw new BizException(ErrorCode.FORBIDDEN, message);
+            }
+        }
+    }
 
     private User requireUser(Long userId) {
         return Optional.ofNullable(userMapper.selectById(userId))
@@ -230,10 +268,15 @@ public class FollowServiceImpl implements FollowService {
     private void assertNotBlocked(Long followerId, Long followeeId) {
         Set<BlockPair> blocked = blockService.findBlockedPairs(List.of(
                 new BlockPair(followeeId, followerId), new BlockPair(followerId, followeeId)));
-        if (blocked.contains(new BlockPair(followeeId, followerId))) {
+        boolean targetBlocked = blocked.contains(new BlockPair(followeeId, followerId));
+        boolean actorBlocked = blocked.contains(new BlockPair(followerId, followeeId));
+        if (targetBlocked || actorBlocked) {
+            BlockMetrics.recordIntercepted("identity", "follow", targetBlocked, actorBlocked);
+        }
+        if (targetBlocked) {
             throw new BizException(ErrorCode.STATE_NOT_ALLOWED, "对方已限制你的关注");
         }
-        if (blocked.contains(new BlockPair(followerId, followeeId))) {
+        if (actorBlocked) {
             throw new BizException(ErrorCode.STATE_NOT_ALLOWED, "你已拉黑对方，请先解除");
         }
     }

@@ -47,13 +47,18 @@ class NotificationMailFeignClientTest {
 
         client.enqueueDigest(new DigestMailTriggerDto(
                 9L, 12L, 34L, "每日", start, end, 3, 2, 1,
-                List.of(new DigestMailGroupDto("评论", 3, "你好"))));
+                List.of(new DigestMailGroupDto("评论", 3, "你好", "/questions/22?answerComment=44#answer-33"),
+                        new DigestMailGroupDto("举报", 1, "结果"))));
 
         ArgumentCaptor<InternalDigestMailTriggerRequest> captor =
                 ArgumentCaptor.forClass(InternalDigestMailTriggerRequest.class);
         verify(api).enqueueDigest(captor.capture());
         assertThat(captor.getValue().digestId()).isEqualTo(12L);
-        assertThat(captor.getValue().groups()).hasSize(1);
+        assertThat(captor.getValue().groups()).hasSize(2);
+        assertThat(captor.getValue().groups().get(0).label()).isEqualTo("评论");
+        assertThat(captor.getValue().groups().get(0).linkPath()).isEqualTo("/questions/22?answerComment=44#answer-33");
+        // 兼容旧 3 参构造：无直达链接时 linkPath 透传为 null
+        assertThat(captor.getValue().groups().get(1).linkPath()).isNull();
     }
 
     @Test

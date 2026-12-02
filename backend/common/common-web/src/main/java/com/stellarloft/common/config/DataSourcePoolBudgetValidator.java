@@ -6,6 +6,7 @@ import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
+import org.springframework.beans.factory.ObjectProvider;
 
 import javax.sql.DataSource;
 
@@ -19,7 +20,7 @@ import javax.sql.DataSource;
 @Component
 public class DataSourcePoolBudgetValidator {
 
-    private final DataSource dataSource;
+    private final ObjectProvider<DataSource> dataSources;
 
     @Value("${stellar.datasource.budget.enabled:true}")
     private boolean enabled;
@@ -36,13 +37,17 @@ public class DataSourcePoolBudgetValidator {
     @Value("${stellar.datasource.budget.fail-fast:false}")
     private boolean failFast;
 
-    public DataSourcePoolBudgetValidator(DataSource dataSource) {
-        this.dataSource = dataSource;
+    public DataSourcePoolBudgetValidator(ObjectProvider<DataSource> dataSources) {
+        this.dataSources = dataSources;
     }
 
     @EventListener(ApplicationReadyEvent.class)
     public void validate() {
         if (!enabled) {
+            return;
+        }
+        DataSource dataSource = dataSources.getIfAvailable();
+        if (dataSource == null) {
             return;
         }
         Integer maxConnections;

@@ -20,6 +20,7 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.support.TransactionTemplate;
+import com.stellarloft.content.support.DeadlockRetrySupport;
 
 import java.util.Optional;
 
@@ -87,7 +88,7 @@ public class AnswerCommentVoteCmdExe {
 
         Target target = validate(commentId, userId, action);
 
-        return readCommittedTx.execute(status -> {
+        return DeadlockRetrySupport.execute(readCommittedTx, status -> {
             Optional<VoteDirection> from = action.retract()
                     ? answerCommentVoteGateway.retract(commentId, userId, action.direction())
                     : answerCommentVoteGateway.cast(commentId, userId, action.direction());

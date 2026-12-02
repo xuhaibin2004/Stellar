@@ -374,6 +374,32 @@ public interface AccountPurgeMapper {
             """)
     int deleteQuestionCommentVotesByCommentIds(@Param("ids") List<Long> ids);
 
+    // ===== 标签关注（V52）=====
+
+    /**
+     * 该用户关注过的标签 ID（账号清理用；必须在删除关注行<b>之前</b>取，否则拿不到重算范围）。
+     *
+     * <p>与 {@link #selectTagIdsByPostIds} / {@link #selectTagIdsByQuestionIds} 刻意分开：
+     * 那两个是「内容被删导致 post_count / question_count 变化」的范围，
+     * 这个只影响 {@code follower_count}，两套集合通常不重合。
+     */
+    @Select("SELECT tag_id FROM t_tag_follow WHERE user_id = #{userId} ORDER BY tag_id")
+    List<Long> selectFollowedTagIdsByUser(@Param("userId") Long userId);
+
+    @Delete("DELETE FROM t_tag_follow WHERE user_id = #{userId}")
+    int deleteTagFollowsByUser(@Param("userId") Long userId);
+
+    /** 重算关注人数（COUNT 重算而非增量，与 {@link #recomputeTagCounters} 同口径） */
+    @Update("""
+            <script>
+            UPDATE t_tag t SET t.follower_count = (
+                SELECT COUNT(*) FROM t_tag_follow f WHERE f.tag_id = t.id
+            ) WHERE t.id IN
+            <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+            </script>
+            """)
+    int recomputeTagFollowerCounts(@Param("ids") List<Long> ids);
+
     // ===== 计数重算 =====
 
     @Update("""

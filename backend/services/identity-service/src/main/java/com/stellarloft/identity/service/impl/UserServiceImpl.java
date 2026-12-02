@@ -7,18 +7,22 @@ import com.stellarloft.common.api.BizException;
 import com.stellarloft.common.api.ErrorCode;
 import com.stellarloft.common.api.PageResult;
 import com.stellarloft.common.cache.UserSnapshotCache;
+import com.stellarloft.common.metrics.BlockMetrics;
 import com.stellarloft.identity.api.ReputationAction;
 import com.stellarloft.identity.api.ReputationLevel;
 import com.stellarloft.identity.api.AuthorSnapshot;
+import com.stellarloft.identity.api.BlockDirection;
 import com.stellarloft.identity.listener.BadgeEvaluationEvent;
 import com.stellarloft.identity.service.BadgeService;
 import com.stellarloft.identity.service.BlockService;
 import com.stellarloft.identity.service.UserTokenService;
 import com.stellarloft.identity.api.AdminUserItem;
+import com.stellarloft.identity.api.AdminReputationAdjustResponse;
 import com.stellarloft.identity.api.ReputationLogItem;
 import com.stellarloft.identity.dto.UpdateMeRequest;
 import com.stellarloft.identity.converter.UserConverter;
 import com.stellarloft.identity.converter.UserTechTagConverter;
+import com.stellarloft.identity.domain.service.SensitiveContentGuard;
 import com.stellarloft.identity.api.UserBrief;
 import com.stellarloft.identity.api.UserCard;
 import com.stellarloft.identity.vo.UserDetailResponse;
@@ -45,6 +49,7 @@ import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -73,6 +78,10 @@ public class UserServiceImpl implements UserService {
     /** 处罚原因长度上限（与 t_user.punish_reason VARCHAR(255) 对齐） */
     public static final int MAX_REASON_LENGTH = 255;
 
+    /** 可授予的角色集合（与 V1 注释口径一致：角色提升此前只能运维手工 SQL，V48 起走后台） */
+    private static final List<String> ASSIGNABLE_ROLES =
+            List.of(User.ROLE_USER, User.ROLE_MODERATOR, User.ROLE_ADMIN);
+
     /** @ 链接跳转用的用户名格式（与注册规则一致；非法格式与「查无此人」不可区分） */
     private static final Pattern USERNAME_PATTERN = Pattern.compile("^[a-zA-Z0-9_]{3,20}$");
 
@@ -94,6 +103,8 @@ public class UserServiceImpl implements UserService {
     /** 用户画像读缓存的主动失效入口；写事务提交后执行，避免旧数据回填 */
     private final UserSnapshotCache userSnapshotCache;
     private final UserPunishmentExpiryService punishmentExpiryService;
+    /** 身份域文本防线：昵称 / 简介 / 技术栈标签（阶段四接入动态词库） */
+    private final SensitiveContentGuard sensitiveContentGuard;
 
     @Override
     public boolean existsUsername(String username) {
@@ -166,11 +177,21 @@ public class UserServiceImpl implements UserService {
     @Override
     public UserProfileResponse getPublicProfile(Long userId, Long viewerId) {
         User user = requireUser(userId);
-        // 屏蔽：当前查看者是否拉黑了他（游客与本人 false；被拉黑方看自己主页不感知）
-        boolean blocked = viewerId != null && !viewerId.equals(userId)
-                && blockService.isBlocked(viewerId, userId);
+        if (viewerId == null || viewerId.equals(userId)) {
+            return UserConverter.toProfile(user, listTechTags(userId),
+                    isFollowing(viewerId, userId), false);
+        }
+        BlockDirection direction = blockService.checkDirection(viewerId, userId);
+        if (direction == BlockDirection.BLOCKED_BY_TARGET || direction == BlockDirection.MUTUAL) {
+            BlockMetrics.recordIntercepted("identity", "profile", direction);
+            throw new BizException(ErrorCode.FORBIDDEN, "对方已限制查看主页");
+        }
+        if (direction == BlockDirection.BLOCKED_BY_ACTOR) {
+            BlockMetrics.recordIntercepted("identity", "profile", direction);
+            return UserConverter.toBlockedShellProfile(user);
+        }
         return UserConverter.toProfile(user, listTechTags(userId),
-                isFollowing(viewerId, userId), blocked);
+                isFollowing(viewerId, userId), false);
     }
 
     @Override
@@ -191,6 +212,10 @@ public class UserServiceImpl implements UserService {
             throw new BizException(ErrorCode.VALIDATION_FAILED, "技术栈标签最多 " + MAX_TECH_TAGS + " 个");
         }
 
+        // 敏感词校验排在 requireUser / 任何写库动作之前：命中即拒绝，不产生任何数据库往返。
+        // 昵称、简介、标签一次性提交给内核（内核内部逐条归一化后扫描，词库为空时零开销）。
+        sensitiveContentGuard.assertClean(allProfileTexts(nickname, bio, distinctTags));
+
         User user = requireUser(userId);
         user.setNickname(nickname);
         user.setBio(bio);
@@ -208,6 +233,23 @@ public class UserServiceImpl implements UserService {
         }
         userSnapshotCache.evictAfterCommit(userId);
         return getMyDetail(userId);
+    }
+
+    /**
+     * 把「昵称 + 简介 + 技术栈标签」摊平成一次内核调用的入参。
+     *
+     * <p>逐条调用 {@code assertClean} 也能工作，但会让内核重建同一个字符串数组 N 次、
+     * 也让日志/指标口径变成「一次保存 = N 次检查」。摊平后一次扫描即可。
+     * {@code bio} 为 {@code null} 时内核会跳过（{@code SensitiveWordMatcher} 对 null/空串直接放行）。
+     */
+    private static String[] allProfileTexts(String nickname, String bio, List<String> distinctTags) {
+        String[] texts = new String[2 + distinctTags.size()];
+        texts[0] = nickname;
+        texts[1] = bio;
+        for (int i = 0; i < distinctTags.size(); i++) {
+            texts[i + 2] = distinctTags.get(i);
+        }
+        return texts;
     }
 
     @Override
@@ -325,6 +367,25 @@ public class UserServiceImpl implements UserService {
         }
         return userMapper.selectBatchIds(distinctIds).stream()
                 .collect(Collectors.toMap(User::getId, UserConverter::toBrief));
+    }
+
+    /**
+     * 批量查角色（治理运营轮次新增）：治理批量审核 / 批量处置的 O(1) 预检专用。
+     *
+     * <p>fail-closed：{@code selectBatchIds} 经 {@code @TableLogic} 自动过滤已注销用户，
+     * 不存在的 id 不出现在结果 Map 中；不校验 status，与 {@link #roleOf(Long)} 口径一致。
+     */
+    @Override
+    public Map<Long, String> rolesOf(Collection<Long> userIds) {
+        if (userIds == null || userIds.isEmpty()) {
+            return Map.of();
+        }
+        List<Long> distinctIds = userIds.stream().filter(Objects::nonNull).distinct().toList();
+        if (distinctIds.isEmpty()) {
+            return Map.of();
+        }
+        return userMapper.selectBatchIds(distinctIds).stream()
+                .collect(Collectors.toMap(User::getId, User::getRole, (a, b) -> a, LinkedHashMap::new));
     }
 
     @Override
@@ -470,10 +531,11 @@ public class UserServiceImpl implements UserService {
             String word = escapeLike(trimmed);
             wrapper.and(w -> w.like(User::getUsername, word).or().like(User::getNickname, word));
         }
-        if (User.STATUS_ACTIVE.equals(status) || User.STATUS_BANNED.equals(status)) {
+        if (User.STATUS_ACTIVE.equals(status) || User.STATUS_BANNED.equals(status)
+                || User.STATUS_DISABLED.equals(status)) {
             wrapper.eq(User::getStatus, status);
         }
-        // ALL 或未知值不过滤（含 DISABLED）
+        // ALL 或未知值不过滤（后台 status=DISABLED 由治理侧白名单保证，这里兜底）
         wrapper.orderByDesc(User::getCreatedAt).orderByDesc(User::getId);
         Page<User> result = userMapper.selectPage(new Page<>(page, pageSize), wrapper);
         List<AdminUserItem> items = result.getRecords().stream().map(UserConverter::toAdminItem).toList();
@@ -562,6 +624,178 @@ public class UserServiceImpl implements UserService {
                 .set(User::getMutedUntil, null)
                 .set(User::getPunishReason, null));
         return UserConverter.toAdminItem(requireUser(target.getId()));
+    }
+
+    // ===== 身份与激励后台闭环轮次新增：角色升降 / DISABLED 启停 / 人工调分 =====
+
+    /**
+     * 角色升降（仅 ADMIN）。变更后<b>强制吊销全部令牌并清缓存</b>：JWT 内嵌旧 role claim，
+     * 只改库不吊销则被降级者在 access token 有效期内（30 分钟）仍持有旧权限；
+     * 同时关闭现有 SSE 连接，迫使其重新登录签发带新角色的令牌。
+     *
+     * <p>守卫链：操作者 ACTIVE ADMIN（Service 第二道防线）→ 合法角色 / 自改拦截 →
+     * 目标存在且 ACTIVE → 幂等（同角色直接返回，不吊销）→ 末位活跃 ADMIN 防死锁（降级时锁行统计）。
+     * 审计由 governance 的 {@code ModerationAuditTemplate} 写（USER_ROLE_CHANGE）——本方法只管
+     * 数据归属，避免 identity / governance 双写审计行。
+     */
+    @Override
+    @Transactional
+    public AdminUserItem updateRole(Long operatorId, Long targetId, String role) {
+        requireOperatorAdmin(operatorId, "调整用户角色");
+        if (operatorId.equals(targetId)) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED, "不能修改自己的角色");
+        }
+        String normalized = role == null ? "" : role.trim().toUpperCase(Locale.ROOT);
+        if (!ASSIGNABLE_ROLES.contains(normalized)) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED, "角色仅支持 USER / MODERATOR / ADMIN");
+        }
+        User target = Optional.ofNullable(userMapper.selectByIdForUpdate(targetId))
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "用户不存在"));
+        if (!User.STATUS_ACTIVE.equals(target.getStatus())) {
+            throw new BizException(ErrorCode.STATE_NOT_ALLOWED, "非正常状态账号不可调整角色");
+        }
+        if (normalized.equals(target.getRole())) {
+            // 幂等：重复授予同角色直接返回，不吊销令牌（避免无意义踢下线）
+            return UserConverter.toAdminItem(target);
+        }
+        if (User.ROLE_ADMIN.equals(target.getRole()) && !User.ROLE_ADMIN.equals(normalized)) {
+            // 降级最后一名活跃 ADMIN 会让治理后台失去全部可用入口：锁定读集合防并发竞态
+            if (userMapper.selectActiveAdminIdsForUpdate().size() <= 1) {
+                throw new BizException(ErrorCode.STATE_NOT_ALLOWED, "系统至少需保留一名正常状态管理员");
+            }
+        }
+        userMapper.update(null, new LambdaUpdateWrapper<User>()
+                .eq(User::getId, targetId)
+                .set(User::getRole, normalized));
+        userTokenService.revokeAllByUserId(targetId);
+        userSnapshotCache.evictAfterCommit(targetId);
+        userSnapshotCache.evictUsernameIndexAfterCommit();
+        return UserConverter.toAdminItem(requireUser(targetId));
+    }
+
+    /**
+     * 停用账号（仅 ADMIN）。与 BANNED 严格隔离的不变量：<b>DISABLED 不携带任何
+     * {@code banned_until} / {@code muted_until}</b>（转停用时一并清空）；到期恢复任务
+     * 只更新 {@code status='BANNED'} 的行，永不触碰 DISABLED（否则停用会被定时任务洗成 ACTIVE）。
+     *
+     * <p>守卫：操作者 ACTIVE ADMIN；禁止停用自己；目标为 ADMIN → 403（与 requirePunishable
+     * 的「ADMIN 不可被处罚」同口径——要停用管理员须先降级角色）；已停用仅同步停用理由（幂等）。
+     */
+    @Override
+    @Transactional
+    public AdminUserItem disableUser(Long operatorId, Long targetId, String reason) {
+        requireOperatorAdmin(operatorId, "停用账号");
+        if (operatorId.equals(targetId)) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED, "不能停用自己");
+        }
+        String trimmedReason = requireReason(reason);
+        User target = Optional.ofNullable(userMapper.selectByIdForUpdate(targetId))
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "用户不存在"));
+        if (User.ROLE_ADMIN.equals(target.getRole())) {
+            throw new BizException(ErrorCode.FORBIDDEN, "管理员账号不可停用，请先降级角色");
+        }
+        if (User.STATUS_DISABLED.equals(target.getStatus())) {
+            // 幂等：首次停用已吊销全部令牌，这里只同步停用理由（停用期间登录被拒、无法再签发新令牌）。
+            // 同时清掉可能残留的 V54 注销冻结标记：管理员停用与注销冻结共用 DISABLED，
+            // 残留标记会让注销流程误判「已在冻结中」而跳过 ACTIVE 校验。
+            userMapper.update(null, new LambdaUpdateWrapper<User>()
+                    .eq(User::getId, targetId)
+                    .set(User::getDeletionFrozenAt, null)
+                    .set(User::getPunishReason, trimmedReason));
+            return UserConverter.toAdminItem(requireUser(targetId));
+        }
+        userMapper.update(null, new LambdaUpdateWrapper<User>()
+                .eq(User::getId, targetId)
+                .set(User::getStatus, User.STATUS_DISABLED)
+                .set(User::getBannedUntil, null)
+                .set(User::getMutedUntil, null)
+                // 管理员停用不是注销冻结：必须清掉可能残留的 V54 冻结标记，
+                // 否则该账号之后会被注销流程误判为「已在冻结中」而跳过 ACTIVE 校验
+                .set(User::getDeletionFrozenAt, null)
+                .set(User::getPunishReason, trimmedReason));
+        // 即时踢下线：refresh 条件吊销 + 用户级 min_iat 使旧 access token 立即失效 + SSE 断连
+        userTokenService.revokeAllByUserId(targetId);
+        userSnapshotCache.evictAfterCommit(targetId);
+        userSnapshotCache.evictUsernameIndexAfterCommit();
+        return UserConverter.toAdminItem(requireUser(targetId));
+    }
+
+    /**
+     * 启用账号（仅 ADMIN）。状态机互斥：BANNED <b>严禁</b>经此路径恢复（409，堵住绕过
+     * 解封审计的旁路——unban 也不恢复 DISABLED，两条路互不越界）；ACTIVE 幂等返回；
+     * DISABLED → ACTIVE 清空全部处罚字段。不吊销令牌：停用瞬间已吊销，停用期间无法再签发。
+     */
+    @Override
+    @Transactional
+    public AdminUserItem enableUser(Long operatorId, Long targetId) {
+        requireOperatorAdmin(operatorId, "启用账号");
+        User target = Optional.ofNullable(userMapper.selectByIdForUpdate(targetId))
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "用户不存在"));
+        if (User.STATUS_ACTIVE.equals(target.getStatus())) {
+            // 幂等：已是正常状态直接返回
+            return UserConverter.toAdminItem(target);
+        }
+        if (User.STATUS_BANNED.equals(target.getStatus())) {
+            throw new BizException(ErrorCode.STATE_NOT_ALLOWED, "封禁账号请使用解封接口，不可直接启用");
+        }
+        userMapper.update(null, new LambdaUpdateWrapper<User>()
+                .eq(User::getId, targetId)
+                .set(User::getStatus, User.STATUS_ACTIVE)
+                .set(User::getBannedUntil, null)
+                .set(User::getMutedUntil, null)
+                // 重新启用即放弃注销冻结：清掉 V54 标记，避免残留标记让后续注销跳过 ACTIVE 校验
+                .set(User::getDeletionFrozenAt, null)
+                .set(User::getPunishReason, null));
+        userSnapshotCache.evictAfterCommit(targetId);
+        userSnapshotCache.evictUsernameIndexAfterCommit();
+        return UserConverter.toAdminItem(requireUser(targetId));
+    }
+
+    /**
+     * 管理员人工调分（仅 ADMIN）。死守 {@code SUM(t_reputation_log.delta) == t_user.reputation}：
+     * 行锁读旧值 → 按 0 下限截断计算 applied；applied == 0（如声望 0 再扣）<b>不写流水行</b>，
+     * 响应明示 {@code appliedDelta=0}（治理审计 detail 由 governance 按响应写明）。
+     * 流水带 {@code operator_id} / {@code reason}（V48 新列）——公开明细契约
+     * {@code ReputationLogItem} 保持七字段，<b>严禁向普通用户泄漏操作人</b>。
+     */
+    @Override
+    @Transactional
+    public AdminReputationAdjustResponse adjustReputationByAdmin(Long operatorId, Long targetId,
+                                                                 Integer delta, String reason) {
+        requireOperatorAdmin(operatorId, "人工调分");
+        if (operatorId.equals(targetId)) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED, "不能对自己调分");
+        }
+        if (delta == null || delta == 0) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED, "调分值不能为 0");
+        }
+        String trimmedReason = requireReason(reason);
+        Integer old = userMapper.selectReputationForUpdate(targetId);
+        if (old == null) {
+            // 与孤儿内容清理（applyReputation 静默跳过）不同：管理端人工调分必须显式报错
+            throw new BizException(ErrorCode.NOT_FOUND, "用户不存在");
+        }
+        int applied = Math.max(old + delta, 0) - old;
+        if (applied != 0) {
+            userMapper.adjustReputation(targetId, applied);
+            ReputationLog entry = new ReputationLog();
+            entry.setUserId(targetId);
+            entry.setAction(ReputationAction.ADMIN_ADJUST.name());
+            entry.setDelta(applied);
+            entry.setTargetType(ReputationAction.ADMIN_ADJUST.defaultTargetType());
+            entry.setTargetId(targetId);
+            entry.setOperatorId(operatorId);
+            entry.setReason(trimmedReason);
+            reputationLogMapper.insert(entry);
+            userSnapshotCache.evictAfterCommit(targetId);
+            // 正向调整可能跨过 REPUTATION_500 门槛：提交后异步合并评估
+            if (applied > 0) {
+                eventPublisher.publishEvent(new BadgeEvaluationEvent(targetId));
+            }
+        }
+        int current = old + applied;
+        return new AdminReputationAdjustResponse(targetId, old, delta, applied, current,
+                ReputationLevel.of(current));
     }
 
     /**
@@ -696,7 +930,19 @@ public class UserServiceImpl implements UserService {
 
     @Override
     public PageResult<ReputationLogItem> pageReputationLogs(Long userId, int page, int pageSize) {
+        return pageReputationLogs(userId, page, pageSize, null);
+    }
+
+    @Override
+    public PageResult<ReputationLogItem> pageReputationLogs(Long userId, int page, int pageSize, Long viewerId) {
         requireUser(userId);
+        if (viewerId != null && !viewerId.equals(userId)) {
+            BlockDirection direction = blockService.checkDirection(viewerId, userId);
+            if (direction != BlockDirection.NONE) {
+                BlockMetrics.recordIntercepted("identity", "reputation", direction);
+                throw new BizException(ErrorCode.FORBIDDEN, "对方已限制查看声望明细");
+            }
+        }
         Page<ReputationLog> result = reputationLogMapper.selectPage(new Page<>(page, pageSize),
                 new LambdaQueryWrapper<ReputationLog>()
                         .eq(ReputationLog::getUserId, userId)
@@ -752,6 +998,22 @@ public class UserServiceImpl implements UserService {
     }
 
     /**
+     * 角色升降 / 停用启用 / 人工调分的操作者第二道防线：网关已按 JWT 放行 ADMIN，
+     * 这里按库内最新状态复核（操作者自己的角色 / 状态可能在并发期间刚被改动，
+     * 例如被另一管理员降级或停用后仍持旧 JWT 的窗口内）。
+     */
+    private User requireOperatorAdmin(Long operatorId, String actionLabel) {
+        User operator = requireUser(operatorId);
+        if (!User.ROLE_ADMIN.equals(operator.getRole())) {
+            throw new BizException(ErrorCode.FORBIDDEN, "仅管理员可" + actionLabel);
+        }
+        if (!User.STATUS_ACTIVE.equals(operator.getStatus())) {
+            throw new BizException(ErrorCode.FORBIDDEN, "仅正常状态管理员可" + actionLabel);
+        }
+        return operator;
+    }
+
+    /**
      * 取用户并惰性解除到期封禁：status=BANNED 且 banned_until 已过 → 恢复 ACTIVE 并清空处罚字段。
      * 永久封禁（banned_until=NULL）与 DISABLED 不在此处理，由调用方按状态拒绝。
      *
@@ -792,15 +1054,27 @@ public class UserServiceImpl implements UserService {
 
     @Override
     public UserBrief findPublicBriefByUsername(String username) {
+        return findPublicBriefByUsername(username, null);
+    }
+
+    @Override
+    public UserBrief findPublicBriefByUsername(String username, Long viewerId) {
         String normalized = username == null ? "" : username.trim().toLowerCase(Locale.ROOT);
         if (!USERNAME_PATTERN.matcher(normalized).matches()) {
             // 非法格式与「查无此人」返回同一个 20004，不泄漏格式校验细节
             throw new BizException(ErrorCode.NOT_FOUND, "用户不存在");
         }
         // findByUsername 经 @TableLogic 自动带 deleted=0；与公开主页一致，不过滤 status
-        return findByUsername(normalized)
-                .map(UserConverter::toBrief)
+        User user = findByUsername(normalized)
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "用户不存在"));
+        if (viewerId != null && !viewerId.equals(user.getId())) {
+            BlockDirection direction = blockService.checkDirection(viewerId, user.getId());
+            if (direction == BlockDirection.BLOCKED_BY_TARGET || direction == BlockDirection.MUTUAL) {
+                BlockMetrics.recordIntercepted("identity", "by_username", direction);
+                throw new BizException(ErrorCode.FORBIDDEN, "对方已限制查看主页");
+            }
+        }
+        return UserConverter.toBrief(user);
     }
 
     @Override

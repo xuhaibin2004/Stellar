@@ -161,8 +161,82 @@ class EmailOutboxMapperTest {
         assertThat(mapper.cleanup(NOW.minusDays(30), 500)).isEqualTo(1);
     }
 
-    private void insertWithNullUser(long id, String status) throws Exception {
+    /**
+     * P0-3a：注销清理必须同时命中「该用户的行」与「同邮箱的匿名注册验证码行」，
+     * 且不得误删其他邮箱的匿名行、也不得误删同邮箱其他账号的行。
+     */
+    @Test
+    void accountCleanupDeletesUserRowsAndSameEmailAnonymousRowsOnly() throws Exception {
+        insertRow(1L, 7L, "user.name@example.com", "SECURITY");
+        // V40 写入侧保留调用方原始大小写，清理侧按小写归一比较
+        insertRow(2L, null, "User.Name@Example.com", "REGISTER_CODE");
+        insertRow(3L, null, "someone.else@example.com", "REGISTER_CODE");
+        // 同邮箱的另一个账号：只能由它自己的 deleteByUserId 删除
+        insertRow(4L, 8L, "user.name@example.com", "SECURITY");
+
+        assertThat(mapper.deleteByUserId(7L)).isEqualTo(1);
+        assertThat(mapper.deleteAnonymousByEmail("user.name@example.com")).isEqualTo(1);
+
+        assertThat(exists(1L)).isFalse();
+        assertThat(exists(2L)).isFalse();
+        assertThat(exists(3L)).isTrue();
+        assertThat(exists(4L)).isTrue();
+
+        // 幂等：同一邮箱再清一次不会命中任何行
+        assertThat(mapper.deleteAnonymousByEmail("user.name@example.com")).isZero();
+    }
+
+    @Test
+    void anonymousCleanupNeverTouchesRowsOwnedByAUser() throws Exception {
+        insertRow(1L, 7L, "user.name@example.com", "SECURITY");
+
+        // 即使邮箱完全一致，user_id 非空的行也不归这个删除语句管
+        assertThat(mapper.deleteAnonymousByEmail("user.name@example.com")).isZero();
+        assertThat(exists(1L)).isTrue();
+    }
+
+    private void insertRow(long id, Long userId, String toEmail, String templateCode) throws Exception {
         try (Connection connection = dataSource.getConnection();
+             PreparedStatement statement = connection.prepareStatement("""
+                     INSERT INTO t_email_outbox
+                     (id,user_id,to_email,category,template_code,subject,body_text,status,attempts,
+                      next_attempt_at,dedupe_key,created_at,updated_at)
+                     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+                     """)) {
+            statement.setLong(1, id);
+            if (userId == null) {
+                statement.setNull(2, java.sql.Types.BIGINT);
+            } else {
+                statement.setLong(2, userId);
+            }
+            statement.setString(3, toEmail);
+            statement.setString(4, "SECURITY");
+            statement.setString(5, templateCode);
+            statement.setString(6, "s");
+            statement.setString(7, "b");
+            statement.setString(8, "PENDING");
+            statement.setInt(9, 0);
+            statement.setTimestamp(10, Timestamp.valueOf(NOW.minusMinutes(5)));
+            statement.setString(11, "key:" + id);
+            statement.setTimestamp(12, Timestamp.valueOf(NOW.minusMinutes(5)));
+            statement.setTimestamp(13, Timestamp.valueOf(NOW.minusMinutes(5)));
+            statement.executeUpdate();
+        }
+    }
+
+    private boolean exists(long id) throws Exception {
+        try (Connection connection = dataSource.getConnection();
+             PreparedStatement query = connection.prepareStatement(
+                     "SELECT COUNT(*) FROM t_email_outbox WHERE id=?")) {
+            query.setLong(1, id);
+            try (ResultSet result = query.executeQuery()) {
+                assertThat(result.next()).isTrue();
+                return result.getInt(1) > 0;
+            }
+        }
+    }
+
+    private void insertWithNullUser(long id, String status) throws Exception {        try (Connection connection = dataSource.getConnection();
              PreparedStatement statement = connection.prepareStatement("""
                      INSERT INTO t_email_outbox
                      (id,user_id,to_email,category,template_code,subject,body_text,status,attempts,

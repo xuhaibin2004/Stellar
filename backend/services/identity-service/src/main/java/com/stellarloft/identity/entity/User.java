@@ -87,6 +87,18 @@ public class User {
     /** 最近一次处罚原因（解封 / 解除禁言 / 到期恢复时清空） */
     private String punishReason;
 
+    /**
+     * 注销冻结时间（V54）；NULL = 从未发起过注销冻结。
+     *
+     * <p>注销是两阶段的：先在本地短事务里冻结（{@code status=DISABLED} + 吊销全部令牌），
+     * 再跨服务清理远端数据，最后才匿名化 + 逻辑删除。远端失败时本列保留，
+     * 用户用同一未消费 token 重试即可续跑。
+     *
+     * <p>必须与 {@code status} 一起判断：管理员停用同样是 {@code DISABLED}，但本列为 NULL，
+     * 那种账号不得借注销链接自行清空数据。
+     */
+    private LocalDateTime deletionFrozenAt;
+
     /** 发帖数（内容域轮次维护） */
     private Integer postCount;
 

@@ -93,6 +93,15 @@ public class CachingUserFacade implements UserFacade {
     }
 
     @Override
+    public List<Long> listBlockedRelationIds(Long viewerId) {
+        // 刻意不缓存：拉黑关系变化后必须立即生效，且 identity 侧已有带主动失效的 BlockCache
+        if (viewerId == null) {
+            return List.of();
+        }
+        return delegate.listBlockedRelationIds(viewerId);
+    }
+
+    @Override
     public void adjustPostCount(Long userId, int delta) {
         delegate.adjustPostCount(userId, delta);
         evict(userId);

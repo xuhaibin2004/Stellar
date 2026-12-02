@@ -6,7 +6,11 @@ import com.stellarloft.common.api.BizException;
 import com.stellarloft.common.api.ErrorCode;
 import com.stellarloft.common.api.PageResult;
 import com.stellarloft.common.cache.UserSnapshotCache;
+import com.stellarloft.common.metrics.BlockMetrics;
+import com.stellarloft.identity.api.BlockDirection;
 import com.stellarloft.identity.api.BlockPair;
+import com.stellarloft.identity.cache.BlockCache;
+import com.stellarloft.identity.event.UserBlockedEvent;
 import com.stellarloft.identity.vo.BlockedUserItem;
 import com.stellarloft.identity.converter.UserBlockConverter;
 import com.stellarloft.identity.entity.UserBlock;
@@ -18,6 +22,7 @@ import com.stellarloft.identity.entity.User;
 import com.stellarloft.identity.map.UserMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -25,6 +30,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -37,7 +43,8 @@ import java.util.stream.Collectors;
 /**
  * 屏蔽服务实现。
  *
- * <p>只依赖三个 Mapper + {@link UserSnapshotCache}，<b>不注入 UserService / FollowService</b>——
+ * <p>只依赖三个 Mapper + {@link UserSnapshotCache} + {@link BlockCache} + {@link BlockPrimaryReader}，
+ * <b>不注入 UserService / FollowService</b>——
  * UserServiceImpl 组装公开主页时要反向调用 {@link #isBlocked}，FollowServiceImpl 又要注入本接口做关注拦截，
  * 注入它们会成环。取关逻辑因此直接操作 {@link UserFollowMapper} 与 {@link UserMapper}，
  * 与 {@code FollowCleanupParticipant} 完全同构。
@@ -61,6 +68,9 @@ public class BlockServiceImpl implements BlockService {
     private final UserFollowMapper userFollowMapper;
     private final UserMapper userMapper;
     private final UserSnapshotCache userSnapshotCache;
+    private final BlockCache blockCache;
+    private final BlockPrimaryReader blockPrimaryReader;
+    private final ApplicationEventPublisher eventPublisher;
 
     /**
      * 拉黑：幂等，并在同一事务内自动解除双方既有的双向关注关系。
@@ -97,25 +107,40 @@ public class BlockServiceImpl implements BlockService {
             throw new BizException(ErrorCode.NOT_FOUND, "用户不存在");
         }
 
+        // 幂等判定必须直查 DB：对外 isBlocked 已走缓存，重复拉黑不能被缓存陈旧值影响
+        boolean alreadyBlocked = userBlockMapper.selectCount(new LambdaQueryWrapper<UserBlock>()
+                .eq(UserBlock::getBlockerId, blockerId)
+                .eq(UserBlock::getBlockedId, blockedId)) > 0;
+        if (!alreadyBlocked) {
+            assertBlockCapacity(blockerId);
+        }
         // 幂等检查放在取关之后：历史上「已拉黑但仍互关」的脏数据在重复拉黑时也能被顺带清理
-        boolean alreadyBlocked = isBlocked(blockerId, blockedId);
         boolean followsRemoved = removeMutualFollows(blockerId, blockedId);
         if (alreadyBlocked) {
             if (followsRemoved) {
                 log.info("重复拉黑，顺带清理遗留关注: blockerId={}, blockedId={}", blockerId, blockedId);
             }
+            BlockMetrics.recordOperation("block", "idempotent");
             return;
         }
 
         UserBlock relation = new UserBlock();
         relation.setBlockerId(blockerId);
         relation.setBlockedId(blockedId);
+        boolean inserted = false;
         try {
             userBlockMapper.insert(relation);
+            inserted = true;
         } catch (DuplicateKeyException e) {
             // 并发双请求：唯一键兜底，按「已拉黑」处理
             log.info("拉黑并发冲突，按已拉黑处理: blockerId={}, blockedId={}", blockerId, blockedId);
+            BlockMetrics.recordOperation("block", "duplicate_race");
         }
+        if (inserted) {
+            BlockMetrics.recordOperation("block", "created");
+            eventPublisher.publishEvent(new UserBlockedEvent(blockerId, blockedId));
+        }
+        blockCache.evictPairAfterCommit(blockerId, blockedId);
         log.info("拉黑: blockerId={}, blockedId={}, followsRemoved={}", blockerId, blockedId, followsRemoved);
     }
 
@@ -132,7 +157,11 @@ public class BlockServiceImpl implements BlockService {
                 .eq(UserBlock::getBlockerId, blockerId)
                 .eq(UserBlock::getBlockedId, blockedId));
         if (deleted > 0) {
+            BlockMetrics.recordOperation("unblock", "deleted");
+            blockCache.evictPairAfterCommit(blockerId, blockedId);
             log.info("解除拉黑: blockerId={}, blockedId={}", blockerId, blockedId);
+        } else {
+            BlockMetrics.recordOperation("unblock", "noop");
         }
         // 幂等：本来就没拉黑，直接成功
     }
@@ -143,9 +172,37 @@ public class BlockServiceImpl implements BlockService {
         if (blockerId == null || blockedId == null) {
             return false;
         }
-        return userBlockMapper.selectCount(new LambdaQueryWrapper<UserBlock>()
-                .eq(UserBlock::getBlockerId, blockerId)
-                .eq(UserBlock::getBlockedId, blockedId)) > 0;
+        return blockCache.out(blockerId, blockPrimaryReader::queryOut).contains(blockedId);
+    }
+
+    @Override
+    public BlockDirection checkDirection(Long actorId, Long targetId) {
+        if (actorId == null || targetId == null || actorId.equals(targetId)) {
+            return BlockDirection.NONE;
+        }
+        boolean actorBlocksTarget = blockCache.out(actorId, blockPrimaryReader::queryOut).contains(targetId);
+        boolean targetBlocksActor = blockCache.out(targetId, blockPrimaryReader::queryOut).contains(actorId);
+        if (actorBlocksTarget && targetBlocksActor) {
+            return BlockDirection.MUTUAL;
+        }
+        if (targetBlocksActor) {
+            return BlockDirection.BLOCKED_BY_TARGET;
+        }
+        if (actorBlocksTarget) {
+            return BlockDirection.BLOCKED_BY_ACTOR;
+        }
+        return BlockDirection.NONE;
+    }
+
+    @Override
+    public List<Long> listBlockedRelationIds(Long userId, int limit) {
+        if (userId == null || limit <= 0) {
+            return List.of();
+        }
+        LinkedHashSet<Long> merged = new LinkedHashSet<>(
+                blockCache.out(userId, blockPrimaryReader::queryOut));
+        merged.addAll(blockCache.in(userId, blockPrimaryReader::queryIn));
+        return merged.stream().limit(limit).toList();
     }
 
     @Override
@@ -161,29 +218,29 @@ public class BlockServiceImpl implements BlockService {
         if (distinct.isEmpty()) {
             return Set.of();
         }
-        // 防御性分片：OR 链的长度直接决定优化器能否走 uk_blocker_blocked。几百个 OR 条件时
+        long blockerCount = distinct.stream().map(BlockPair::blockerId).distinct().count();
+        if (blockerCount <= 10) {
+            // 低基数：按 blocker 复用 out 缓存（最多 10 次缓存读取 / 回源）
+            Map<Long, List<Long>> outByBlocker = new HashMap<>();
+            Set<BlockPair> blocked = new LinkedHashSet<>();
+            for (BlockPair pair : distinct) {
+                List<Long> out = outByBlocker.computeIfAbsent(pair.blockerId(),
+                        id -> blockCache.out(id, blockPrimaryReader::queryOut));
+                if (out.contains(pair.blockedId())) {
+                    blocked.add(pair);
+                }
+            }
+            return blocked;
+        }
+        // 高基数：OR 链的长度直接决定优化器能否走 uk_blocker_blocked。几百个 OR 条件时
         // MySQL 会退化成全表扫描（每个分片都是独立的唯一索引点查），因此按固定上限切片后合并。
+        // 同时绕过缓存，避免为大量一次性 blocker 生成短命缓存键。
         Set<BlockPair> blocked = new LinkedHashSet<>();
         for (int start = 0; start < distinct.size(); start += MAX_PAIRS_PER_QUERY) {
             int end = Math.min(start + MAX_PAIRS_PER_QUERY, distinct.size());
-            blocked.addAll(queryBlockedPairs(distinct.subList(start, end)));
+            blocked.addAll(blockPrimaryReader.queryPairBatch(distinct.subList(start, end)));
         }
         return blocked;
-    }
-
-    /** 单次批量查询（最多 {@link #MAX_PAIRS_PER_QUERY} 对）；返回的行数恒 ≤ 入参对数。 */
-    private Set<BlockPair> queryBlockedPairs(List<BlockPair> batch) {
-        LambdaQueryWrapper<UserBlock> query = new LambdaQueryWrapper<UserBlock>()
-                .select(UserBlock::getBlockerId, UserBlock::getBlockedId);
-        query.and(or -> {
-            for (BlockPair pair : batch) {
-                or.or(nested -> nested.eq(UserBlock::getBlockerId, pair.blockerId())
-                        .eq(UserBlock::getBlockedId, pair.blockedId()));
-            }
-        });
-        return userBlockMapper.selectList(query).stream()
-                .map(row -> new BlockPair(row.getBlockerId(), row.getBlockedId()))
-                .collect(Collectors.toCollection(LinkedHashSet::new));
     }
 
     @Override
@@ -207,6 +264,16 @@ public class BlockServiceImpl implements BlockService {
     }
 
     // ===== 内部辅助 =====
+
+    /** 单用户屏蔽上限；重复拉黑在调用前已短路，因此不会受此上限阻塞 */
+    private void assertBlockCapacity(Long blockerId) {
+        long blockedCount = userBlockMapper.selectCount(new LambdaQueryWrapper<UserBlock>()
+                .eq(UserBlock::getBlockerId, blockerId));
+        if (blockedCount >= UserBlock.MAX_BLOCKED) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED,
+                    "最多屏蔽 " + UserBlock.MAX_BLOCKED + " 人");
+        }
+    }
 
     /**
      * 物理删除两人之间两个方向的关注关系，并精准回扣粉丝 / 关注计数。

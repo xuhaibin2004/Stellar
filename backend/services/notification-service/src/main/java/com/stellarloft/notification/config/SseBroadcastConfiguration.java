@@ -11,6 +11,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.connection.RedisConnectionFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.listener.ChannelTopic;
@@ -46,11 +47,14 @@ public class SseBroadcastConfiguration {
     @Bean
     @ConditionalOnMissingBean(name = "ssePushListenerContainer")
     public ResilientSseBroadcastManager ssePushListenerContainer(RedisConnectionFactory connectionFactory,
-                                                                 SsePushSubscriber ssePushSubscriber) {
+                                                                 SsePushSubscriber ssePushSubscriber,
+                                                                 @Value("${stellar.notification.sse.health-check-interval-ms:60000}")
+                                                                 long healthCheckIntervalMillis) {
         RedisMessageListenerContainer container = new RedisMessageListenerContainer();
         container.setBeanName("ssePushListenerContainer");
         container.setConnectionFactory(connectionFactory);
         container.addMessageListener(ssePushSubscriber, new ChannelTopic(RedisSsePushPublisher.CHANNEL));
-        return new ResilientSseBroadcastManager(container);
+        return new ResilientSseBroadcastManager(container,
+                ResilientSseBroadcastManager.RETRY_INTERVAL_MILLIS, healthCheckIntervalMillis);
     }
 }

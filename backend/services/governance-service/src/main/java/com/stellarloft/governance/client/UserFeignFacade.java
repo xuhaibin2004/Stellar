@@ -6,6 +6,7 @@ import com.stellarloft.common.api.BizException;
 import com.stellarloft.common.api.ErrorCode;
 import com.stellarloft.common.api.PageResult;
 import com.stellarloft.common.remote.RemoteErrors;
+import com.stellarloft.identity.api.AdminReputationAdjustResponse;
 import com.stellarloft.identity.api.AdminUserItem;
 import com.stellarloft.identity.api.UserBrief;
 import feign.FeignException;
@@ -87,6 +88,35 @@ public class UserFeignFacade implements UserFacade {
     @Override
     public String roleOf(Long userId) {
         return unwrap(call(() -> api.roleOf(userId)));
+    }
+
+    /**
+     * 授权用：批量查角色（批量审核 / 批量处置预检专用），远端失败上抛，绝不降级空 Map（fail-closed）。
+     * 用户不存在 / 已注销的 id 不在结果 Map 中，调用方按「缺失 = 作者已注销」处理。
+     */
+    @Override
+    public Map<Long, String> rolesOf(Collection<Long> userIds) {
+        return unwrap(call(() -> api.rolesOf(userIds)));
+    }
+
+    @Override
+    public AdminUserItem updateRole(Long operatorId, Long targetId, String role) {
+        return unwrap(call(() -> api.updateRole(targetId, operatorId, role)));
+    }
+
+    @Override
+    public AdminUserItem disableUser(Long operatorId, Long targetId, String reason) {
+        return unwrap(call(() -> api.disableUser(targetId, operatorId, reason)));
+    }
+
+    @Override
+    public AdminUserItem enableUser(Long operatorId, Long targetId) {
+        return unwrap(call(() -> api.enableUser(targetId, operatorId)));
+    }
+
+    @Override
+    public AdminReputationAdjustResponse adjustReputationByAdmin(Long operatorId, Long targetId, int delta, String reason) {
+        return unwrap(call(() -> api.adjustReputationByAdmin(targetId, operatorId, delta, reason)));
     }
 
     private <T> ApiResponse<T> call(RemoteCall<ApiResponse<T>> call) {

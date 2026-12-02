@@ -13,13 +13,16 @@ import com.stellarloft.identity.api.ContentPurgeResult;
 import com.stellarloft.identity.api.PostInteractionRevocation;
 import com.stellarloft.identity.api.ReputationAdjustment;
 import org.junit.jupiter.api.Test;
+import org.mockito.InOrder;
 
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -76,6 +79,30 @@ class ContentAccountPurgeServiceTest {
         verify(purgeMapper).recomputePostCounters(List.of(10L, 40L));
         verify(purgeMapper).recomputeQuestionCounters(List.of(20L, 50L));
         verify(purgeMapper).recomputeAnswerCounters(List.of(30L, 31L));
+    }
+
+    @Test
+    void deletesTagFollowsBeforeRecomputingFollowerCounts() {
+        // V52：注销时关注的标签行要删掉，follower_count 必须 COUNT 重算，否则永久虚高
+        when(purgeMapper.selectFollowedTagIdsByUser(7L)).thenReturn(List.of(4L, 3L, 4L));
+
+        service.purge(7L);
+
+        // 采集 → 删除 → 重算，顺序不能反（先删就取不到重算范围）
+        InOrder order = inOrder(purgeMapper);
+        order.verify(purgeMapper).selectFollowedTagIdsByUser(7L);
+        order.verify(purgeMapper).deleteTagFollowsByUser(7L);
+        order.verify(purgeMapper).recomputeTagFollowerCounts(List.of(4L, 3L));
+    }
+
+    @Test
+    void tagFollowCleanupIsSkippedWhenNothingWasFollowed() {
+        when(purgeMapper.selectFollowedTagIdsByUser(7L)).thenReturn(List.of());
+
+        service.purge(7L);
+
+        verify(purgeMapper).deleteTagFollowsByUser(7L);
+        verify(purgeMapper, never()).recomputeTagFollowerCounts(any());
     }
 
     private static PostInteractionRow row(Long postId, Long authorId, int count) {

@@ -7,6 +7,11 @@ import com.stellarloft.identity.config.AccountExportProperties;
 import com.stellarloft.identity.map.AccountExportMapper;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.util.StringUtils;
 
 import java.io.IOException;
@@ -42,30 +47,36 @@ public class AccountExportProcessor {
     private final AccountExportProperties properties;
     private final ExportArchiveStore archiveStore;
     private final List<AccountExportSource> sources;
+    private final TransactionTemplate transaction;
 
     public AccountExportProcessor(
             AccountExportMapper exportMapper,
             ObjectMapper objectMapper,
             AccountExportProperties properties,
             ExportArchiveStore archiveStore,
-            List<AccountExportSource> sources) {
+            List<AccountExportSource> sources,
+            PlatformTransactionManager transactionManager) {
         this.exportMapper = exportMapper;
         this.objectMapper = objectMapper;
         this.properties = properties;
         this.archiveStore = archiveStore;
         this.sources = sources == null ? List.of() : sources;
+        this.transaction = new TransactionTemplate(transactionManager);
+        this.transaction.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
         if (this.sources.isEmpty()) {
             throw new IllegalStateException("导出数据源不能为空");
         }
     }
 
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public void process(Long exportId, Long userId) {
-        if (exportMapper.markRunning(exportId) == 0) {
+        if (!Boolean.TRUE.equals(transaction.execute(status -> exportMapper.markRunning(exportId) == 1))) {
             return;
         }
-        Path root = Paths.get(properties.getExportDir()).normalize();
-        Path temp = root.resolve(String.valueOf(userId)).resolve(exportId + ".zip.tmp").normalize();
+        Path temp = null;
         try {
+            Path root = Paths.get(properties.getExportDir()).normalize();
+            temp = root.resolve(String.valueOf(userId)).resolve(exportId + ".zip.tmp").normalize();
             Files.createDirectories(temp.getParent());
             List<AccountExportPartition> partitions = loadPartitions(userId);
             writeZip(partitions, temp);
@@ -74,15 +85,19 @@ public class AccountExportProcessor {
                 throw new IllegalStateException("导出文件超过上限 " + properties.getMaxBytes() + " 字节");
             }
             byte[] content = Files.readAllBytes(temp);
-            archiveStore.save(exportId, userId, content);
-            if (exportMapper.markCompleted(exportId, null, size, LocalDateTime.now()) == 0) {
-                deleteArchiveQuietly(exportId);
+            boolean completed = Boolean.TRUE.equals(transaction.execute(status -> {
+                if (exportMapper.markCompleted(exportId, null, size, LocalDateTime.now()) == 0) {
+                    return false;
+                }
+                archiveStore.save(exportId, userId, content);
+                return true;
+            }));
+            if (completed) {
+                log.info("账号导出完成: exportId={}, userId={}, status={}, size={}",
+                        exportId, userId, ExportStatus.COMPLETED, size);
             }
-            log.info("账号导出完成: exportId={}, userId={}, status={}, size={}",
-                    exportId, userId, ExportStatus.COMPLETED, size);
         } catch (Exception e) {
-            deleteArchiveQuietly(exportId);
-            exportMapper.markFailed(exportId, sanitize(e), LocalDateTime.now());
+            transaction.executeWithoutResult(status -> exportMapper.markFailed(exportId, sanitize(e), LocalDateTime.now()));
             log.warn("账号导出失败: exportId={}, userId={}, status={}",
                     exportId, userId, ExportStatus.FAILED);
         } finally {
@@ -141,14 +156,6 @@ public class AccountExportProcessor {
             Files.deleteIfExists(path);
         } catch (Exception ignored) {
             // 临时文件清理失败不改变导出状态
-        }
-    }
-
-    private void deleteArchiveQuietly(Long exportId) {
-        try {
-            archiveStore.delete(exportId);
-        } catch (Exception ignored) {
-            // 归档清理失败不掩盖原始导出失败原因
         }
     }
 

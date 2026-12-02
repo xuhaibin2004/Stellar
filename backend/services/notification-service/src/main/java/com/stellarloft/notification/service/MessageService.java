@@ -1,8 +1,10 @@
 package com.stellarloft.notification.service;
 
 import com.stellarloft.common.api.PageResult;
+import com.stellarloft.notification.vo.ConversationHideResponse;
 import com.stellarloft.notification.vo.ConversationItem;
 import com.stellarloft.notification.vo.ConversationReadResponse;
+import com.stellarloft.notification.vo.MessageDeleteResponse;
 import com.stellarloft.notification.vo.MessageRef;
 import com.stellarloft.notification.vo.MessageView;
 import com.stellarloft.notification.vo.StartConversationResponse;
@@ -33,7 +35,25 @@ public interface MessageService {
     /** 当前用户全站私信未读总数（各会话该侧计数之和） */
     int countUnread(Long userId);
 
-    /** 举报快照：仅会话双方可读；非参与者 / 已删除 → 20004（不泄漏消息存在性） */
+    /**
+     * 撤回自己发送的消息（双向生效）：仅发送后撤回窗口内、status=NORMAL 且未被本人单向删；
+     * 原未读消息同步扣减接收者未读；SSE 推送 {@code message_recalled} 帧。
+     */
+    MessageView recall(Long userId, Long messageId);
+
+    /**
+     * 单向删除单条消息（仅对当前操作方隐藏）：双方参与者均可操作任意历史消息；
+     * 绝不改对方视图、未读、预览与举报取证；本人未读时同步标已读并扣减己方计数。
+     */
+    MessageDeleteResponse deleteForUser(Long userId, Long messageId);
+
+    /**
+     * 隐藏会话（仅对当前操作方生效）：清零我方未读；clearHistory=true 时推进清屏水位；
+     * 对方发新消息或本人再次发送时自动重新浮出（水位保留，老历史不回潮）。
+     */
+    ConversationHideResponse hideConversation(Long userId, Long conversationId, boolean clearHistory);
+
+    /** 举报快照：仅会话双方可读；非参与者 / 非 NORMAL 状态（已删/已撤回） / 本人已单向删 → 20004 */
     MessageRef reportRef(Long messageId, Long reporterId);
 
     /** 管理端引用：不校验参与者（管理员删除前的角色校验依据） */

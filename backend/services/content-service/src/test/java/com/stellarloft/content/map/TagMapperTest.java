@@ -6,6 +6,7 @@ import com.stellarloft.common.api.BizException;
 import com.stellarloft.common.api.ErrorCode;
 import com.stellarloft.common.cache.JsonCache;
 import com.stellarloft.common.sensitive.SensitiveWordMatcher;
+import com.stellarloft.content.config.TagProperties;
 import com.stellarloft.content.domain.service.SensitiveContentGuard;
 import com.stellarloft.content.service.impl.TagServiceImpl;
 import org.apache.ibatis.datasource.unpooled.UnpooledDataSource;
@@ -52,9 +53,24 @@ class TagMapperTest {
         session.getConnection().createStatement().execute("""
                 CREATE TABLE t_tag (
                     id BIGINT PRIMARY KEY,
-                    name VARCHAR(20) NOT NULL UNIQUE,
+                    name VARCHAR_IGNORECASE(20) NOT NULL UNIQUE,
                     post_count INT NOT NULL DEFAULT 0,
                     question_count INT NOT NULL DEFAULT 0,
+                    follower_count INT NOT NULL DEFAULT 0,
+                    is_active TINYINT NOT NULL DEFAULT 1,
+                    description VARCHAR(200) NULL,
+                    created_at TIMESTAMP,
+                    updated_at TIMESTAMP
+                )
+                """);
+        session.getConnection().createStatement().execute("""
+                CREATE TABLE t_tag_alias (
+                    id BIGINT PRIMARY KEY,
+                    alias VARCHAR_IGNORECASE(20) NOT NULL UNIQUE,
+                    tag_id BIGINT NOT NULL,
+                    source VARCHAR(16) NOT NULL DEFAULT 'MANUAL',
+                    merged_from_tag_id BIGINT NULL,
+                    created_by BIGINT NULL,
                     created_at TIMESTAMP
                 )
                 """);
@@ -173,7 +189,8 @@ class TagMapperTest {
     }
 
     private static TagServiceImpl service(TagMapper mapper) {
-        return new TagServiceImpl(mapper, mock(PostTagMapper.class), mock(JsonCache.class),
-                new SensitiveContentGuard(new SensitiveWordMatcher(null)));
+        return new TagServiceImpl(mapper, mock(TagAliasMapper.class), mock(TagFollowMapper.class),
+                mock(PostTagMapper.class), mock(JsonCache.class),
+                new SensitiveContentGuard(new SensitiveWordMatcher(null)), new TagProperties());
     }
 }

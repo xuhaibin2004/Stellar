@@ -80,6 +80,19 @@ public final class MailTemplates {
                                       int notificationCount, int actorCount, int groupCount,
                                       List<DigestMailGroup> groups, String link,
                                       String unsubscribeUrl, String settingsUrl) {
+        return digest(nickname, frequencyLabel, periodStart, periodEnd, notificationCount, actorCount,
+                groupCount, groups, link, unsubscribeUrl, settingsUrl, null);
+    }
+
+    /**
+     * 带分组直达链接的摘要模板：baseUrl 非空时，把每组 {@code linkPath} 归一化为完整链接渲染
+     * （HTML 中样本变为锚点、纯文本在样本行尾追加 URL）；非法路径不渲染链接，输出与旧签名完全一致。
+     */
+    public static RenderedMail digest(String nickname, String frequencyLabel,
+                                      LocalDateTime periodStart, LocalDateTime periodEnd,
+                                      int notificationCount, int actorCount, int groupCount,
+                                      List<DigestMailGroup> groups, String link,
+                                      String unsubscribeUrl, String settingsUrl, String baseUrl) {
         String safeNickname = nickname == null || nickname.isBlank() ? FALLBACK_NICKNAME : nickname.trim();
         String safeFrequency = frequencyLabel == null || frequencyLabel.isBlank() ? "定期" : frequencyLabel.trim();
 
@@ -120,9 +133,13 @@ public final class MailTemplates {
             int count = g == null ? 0 : g.count();
             String rawSample = g == null ? null : g.sampleContent();
             String sample = rawSample == null || rawSample.isBlank() ? null : truncate(oneLine(rawSample), 80);
+            String groupUrl = resolveGroupUrl(g == null ? null : g.linkPath(), baseUrl);
             text.append("· ").append(label).append(" ").append(count);
             if (sample != null) {
                 text.append("：").append(sample);
+            }
+            if (groupUrl != null) {
+                text.append(" 直达：").append(groupUrl);
             }
             text.append("\n");
         }
@@ -163,9 +180,17 @@ public final class MailTemplates {
                 int count = g == null ? 0 : g.count();
                 String rawSample = g == null ? null : g.sampleContent();
                 String sample = rawSample == null || rawSample.isBlank() ? null : truncate(oneLine(rawSample), 80);
+                String groupUrl = resolveGroupUrl(g == null ? null : g.linkPath(), baseUrl);
                 html.append("<li><strong>").append(escape(label)).append("</strong> ").append(count);
-                if (sample != null) {
+                if (groupUrl != null && sample != null) {
+                    html.append("：<a href=\"").append(escape(groupUrl))
+                            .append("\" style=\"color:#165dff;text-decoration:none;\">")
+                            .append(escape(sample)).append("</a>");
+                } else if (sample != null) {
                     html.append("：").append(escape(sample));
+                } else if (groupUrl != null) {
+                    html.append("：<a href=\"").append(escape(groupUrl))
+                            .append("\" style=\"color:#165dff;text-decoration:none;\">查看详情</a>");
                 }
                 html.append("</li>");
             }
@@ -188,6 +213,21 @@ public final class MailTemplates {
         html.append("</p></div></body></html>");
 
         return new RenderedMail(subject, text.toString(), html.toString());
+    }
+
+    /**
+     * 分组直达链接归一化：只接收 / 开头（且非 // 开头）的站内相对路径并拼接 baseUrl；
+     * 空、外部绝对地址、伪协议等一律返回 null 不渲染链接，防开放重定向与协议相对跳转。
+     */
+    private static String resolveGroupUrl(String linkPath, String baseUrl) {
+        if (linkPath == null || linkPath.isBlank() || baseUrl == null || baseUrl.isBlank()) {
+            return null;
+        }
+        String path = linkPath.trim();
+        if (!path.startsWith("/") || path.startsWith("//")) {
+            return null;
+        }
+        return baseUrl + path;
     }
 
     // ===== 账号安全轮次：5 个事务性模板（只增不改；无退订链接，页脚口径与通知邮件不同） =====

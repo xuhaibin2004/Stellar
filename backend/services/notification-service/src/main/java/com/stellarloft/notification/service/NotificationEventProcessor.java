@@ -14,21 +14,30 @@ import com.stellarloft.content.event.PostLikedEvent;
 import com.stellarloft.content.event.QuestionCommentCreatedEvent;
 import com.stellarloft.content.event.QuestionCommentVotedEvent;
 import com.stellarloft.governance.event.AccountPunishedEvent;
+import com.stellarloft.governance.event.AnnouncementPopupEvent;
 import com.stellarloft.governance.event.ContentModeratedEvent;
 import com.stellarloft.governance.event.ContentReviewedEvent;
 import com.stellarloft.governance.event.ReportResolvedEvent;
 import com.stellarloft.identity.event.AccountPunishmentLiftedEvent;
 import com.stellarloft.identity.event.BadgeAwardedEvent;
+import com.stellarloft.identity.event.UserBlockedEvent;
 import com.stellarloft.identity.event.UserFollowedEvent;
 import com.stellarloft.mail.api.MailCategoryRef;
 import com.stellarloft.mail.api.MailTriggerDto;
+import com.stellarloft.notification.api.NotificationEventTypes;
 import com.stellarloft.notification.client.NotificationMailClient;
 import com.stellarloft.notification.map.NotificationEmailMapper;
 import com.stellarloft.notification.vo.NotificationResponse;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Clock;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.util.List;
+import java.util.Map;
 
 /**
  * 跨服务通知事件的同步幂等处理器。
@@ -39,12 +48,31 @@ import org.springframework.transaction.annotation.Transactional;
  */
 @Slf4j
 @Component
-@RequiredArgsConstructor
 public class NotificationEventProcessor {
 
     private final NotificationService notificationService;
     private final NotificationStreamService notificationStreamService;
     private final NotificationMailClient notificationMailClient;
+    /** 时间源：生产 Asia/Shanghai（与治理侧 Clock 口径一致，弹窗过期判定不受容器默认时区影响），测试注入固定时钟 */
+    private final Clock clock;
+
+    @Autowired
+    public NotificationEventProcessor(NotificationService notificationService,
+                                      NotificationStreamService notificationStreamService,
+                                      NotificationMailClient notificationMailClient) {
+        this(notificationService, notificationStreamService, notificationMailClient,
+                Clock.system(ZoneId.of("Asia/Shanghai")));
+    }
+
+    NotificationEventProcessor(NotificationService notificationService,
+                               NotificationStreamService notificationStreamService,
+                               NotificationMailClient notificationMailClient,
+                               Clock clock) {
+        this.notificationService = notificationService;
+        this.notificationStreamService = notificationStreamService;
+        this.notificationMailClient = notificationMailClient;
+        this.clock = clock;
+    }
 
     @Transactional
     public void process(String type, Object event) {
@@ -123,6 +151,8 @@ public class NotificationEventProcessor {
                 AccountPunishmentLiftedEvent e = (AccountPunishmentLiftedEvent) event;
                 push(e.recipientId(), notificationService.onAccountPunishmentLifted(e));
             }
+            case NotificationEventTypes.USER_BLOCKED -> processUserBlocked((UserBlockedEvent) event);
+            case NotificationEventTypes.ANNOUNCEMENT_POPUP -> processAnnouncementPopup((AnnouncementPopupEvent) event);
             case "MENTION" -> processMention((MentionEvent) event);
             default -> throw new IllegalArgumentException("未知通知事件类型: " + type);
         }
@@ -133,6 +163,31 @@ public class NotificationEventProcessor {
             NotificationResponse created = notificationService.onMentioned(event, recipientId);
             push(recipientId, created, MailCategoryRef.MENTION);
         }
+    }
+
+    private void processUserBlocked(UserBlockedEvent event) {
+        List<Long> recipientIds = notificationService.onUserBlocked(event);
+        if (recipientIds == null) {
+            return;
+        }
+        for (Long recipientId : recipientIds) {
+            if (recipientId == null) {
+                continue;
+            }
+            AfterCommitExecutor.run("notification-sse-unread", () ->
+                    notificationStreamService.push(recipientId, "unread",
+                            Map.of("count", notificationService.countUnread(recipientId))));
+        }
+    }
+
+    /** 全站公告弹窗：绝不写 t_notification / 邮件，仅经 SSE 广播唤醒在线用户（离线由 pending-popups 兜底） */
+    private void processAnnouncementPopup(AnnouncementPopupEvent event) {
+        if (event.popupExpiresAt() != null && !event.popupExpiresAt().isAfter(LocalDateTime.now(clock))) {
+            log.info("公告弹窗已过截止时间，跳过广播: announcementId={}", event.announcementId());
+            return;
+        }
+        AfterCommitExecutor.run("notification-sse-announcement", () ->
+                notificationStreamService.broadcast("announcement_popup", event));
     }
 
     private void push(Long recipientId, NotificationResponse created) {

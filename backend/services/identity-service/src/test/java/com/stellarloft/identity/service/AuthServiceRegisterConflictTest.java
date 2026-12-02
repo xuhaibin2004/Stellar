@@ -3,6 +3,7 @@ package com.stellarloft.identity.service;
 import com.stellarloft.common.api.BizException;
 import com.stellarloft.common.api.ErrorCode;
 import com.stellarloft.identity.dto.RegisterRequest;
+import com.stellarloft.identity.domain.service.SensitiveContentGuard;
 import com.stellarloft.identity.entity.User;
 import com.stellarloft.identity.support.LoginRateLimiter;
 import com.stellarloft.security.JwtProperties;
@@ -46,7 +47,8 @@ class AuthServiceRegisterConflictTest {
                 mock(TokenRevocationStore.class),
                 mock(LoginAuditRecorder.class),
                 mock(RegistrationService.class),
-                new TransactionTemplate(mock(PlatformTransactionManager.class)));
+                new TransactionTemplate(mock(PlatformTransactionManager.class)),
+                mock(SensitiveContentGuard.class));
     }
 
     @Test

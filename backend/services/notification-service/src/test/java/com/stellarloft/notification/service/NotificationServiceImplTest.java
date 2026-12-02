@@ -1,5 +1,8 @@
 package com.stellarloft.notification.service;
 
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.stellarloft.common.api.BizException;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.stellarloft.common.api.ErrorCode;
@@ -13,6 +16,7 @@ import com.stellarloft.identity.api.BlockPair;
 import com.stellarloft.identity.api.UserBrief;
 import com.stellarloft.identity.event.AccountPunishmentLiftedEvent;
 import com.stellarloft.identity.event.BadgeAwardedEvent;
+import com.stellarloft.identity.event.UserBlockedEvent;
 import com.stellarloft.identity.event.UserFollowedEvent;
 import com.stellarloft.notification.client.BlockFeignFacade;
 import com.stellarloft.notification.client.UserFacade;
@@ -20,6 +24,11 @@ import com.stellarloft.notification.entity.Notification;
 import com.stellarloft.notification.map.NotificationMapper;
 import com.stellarloft.notification.service.impl.NotificationServiceImpl;
 import com.stellarloft.notification.vo.NotificationResponse;
+import io.micrometer.core.instrument.Metrics;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -45,11 +54,18 @@ import static org.mockito.Mockito.when;
 
 class NotificationServiceImplTest {
 
+    @BeforeAll
+    static void initEntityMetadata() {
+        MapperBuilderAssistant assistant = new MapperBuilderAssistant(new MybatisConfiguration(), "");
+        TableInfoHelper.initTableInfo(assistant, Notification.class);
+    }
+
     private NotificationMapper notificationMapper;
     private UserFacade userFacade;
     private BlockFeignFacade blockFacade;
     private NotificationPreferenceService preferenceService;
     private NotificationServiceImpl service;
+    private SimpleMeterRegistry meterRegistry;
 
     @BeforeEach
     void setUp() {
@@ -62,6 +78,14 @@ class NotificationServiceImplTest {
         when(userFacade.requireBriefs(List.of(2L)))
                 .thenReturn(Map.of(2L, new UserBrief(2L, "bob", "Bob", null, "USER")));
         when(blockFacade.findBlockedPairs(any())).thenReturn(Set.of());
+        meterRegistry = new SimpleMeterRegistry();
+        Metrics.addRegistry(meterRegistry);
+    }
+
+    @AfterEach
+    void tearDown() {
+        Metrics.removeRegistry(meterRegistry);
+        meterRegistry.close();
     }
 
     @Test
@@ -141,6 +165,7 @@ class NotificationServiceImplTest {
         assertThat(queried.getValue()).containsExactlyInAnyOrder(
                 new BlockPair(1L, 2L), new BlockPair(2L, 1L));
         verify(notificationMapper, never()).insert(any(Notification.class));
+        assertThat(intercepted("by_target")).isEqualTo(1.0);
     }
 
     @Test
@@ -152,6 +177,60 @@ class NotificationServiceImplTest {
         assertThat(service.onPostLiked(new PostLikedEvent(100L, "Hello", 1L, 2L))).isNull();
 
         verify(notificationMapper, never()).insert(any(Notification.class));
+        assertThat(intercepted("by_actor")).isEqualTo(1.0);
+    }
+
+    // ===== 拉黑后清理历史未读社交通知 =====
+
+    @Test
+    void onUserBlockedMarksMatchedUnreadRowsAndReturnsDistinctRecipients() {
+        when(notificationMapper.selectList(any())).thenReturn(List.of(
+                notificationRow(3L), notificationRow(3L), notificationRow(9L)));
+        when(notificationMapper.update(any(), any())).thenReturn(3);
+
+        List<Long> recipients = service.onUserBlocked(new UserBlockedEvent(3L, 9L));
+
+        assertThat(recipients).containsExactly(3L, 9L);
+        ArgumentCaptor<LambdaQueryWrapper<Notification>> query =
+                ArgumentCaptor.forClass(LambdaQueryWrapper.class);
+        verify(notificationMapper).selectList(query.capture());
+        String querySql = query.getValue().getSqlSegment();
+        assertThat(querySql)
+                .contains("is_read")
+                .contains("NOT IN")
+                .contains("recipient_id")
+                .contains("actor_id")
+                .contains("OR");
+        assertThat(query.getValue().getParamNameValuePairs().values())
+                .contains(3L, 9L);
+        verify(notificationMapper).update(any(), any());
+    }
+
+    @Test
+    void onUserBlockedReturnsEmptyWithoutUpdateWhenNoUnreadSocialRowsMatch() {
+        when(notificationMapper.selectList(any())).thenReturn(List.of());
+
+        assertThat(service.onUserBlocked(new UserBlockedEvent(3L, 9L))).isEmpty();
+
+        verify(notificationMapper, never()).update(any(), any());
+    }
+
+    @Test
+    void onUserBlockedReturnsEmptyWhenUpdateAffectsNoRows() {
+        when(notificationMapper.selectList(any())).thenReturn(List.of(notificationRow(3L)));
+        when(notificationMapper.update(any(), any())).thenReturn(0);
+
+        assertThat(service.onUserBlocked(new UserBlockedEvent(3L, 9L))).isEmpty();
+    }
+
+    @Test
+    void onUserBlockedShortCircuitsInvalidEvents() {
+        assertThat(service.onUserBlocked(null)).isEmpty();
+        assertThat(service.onUserBlocked(new UserBlockedEvent(null, 9L))).isEmpty();
+        assertThat(service.onUserBlocked(new UserBlockedEvent(3L, null))).isEmpty();
+        assertThat(service.onUserBlocked(new UserBlockedEvent(3L, 3L))).isEmpty();
+
+        verifyNoInteractions(notificationMapper);
     }
 
     // ===== 到期自动解封 / 解禁 =====
@@ -344,6 +423,12 @@ class NotificationServiceImplTest {
         when(notificationMapper.selectById(555L)).thenReturn(saved);
     }
 
+    private static Notification notificationRow(Long recipientId) {
+        Notification row = new Notification();
+        row.setRecipientId(recipientId);
+        return row;
+    }
+
     /** 解除通知的回读桩：类型由入参决定，actor 恒为空（系统行为） */
     private void stubLiftedInsert(String type) {
         doAnswer(inv -> {
@@ -361,5 +446,14 @@ class NotificationServiceImplTest {
         saved.setIsRead(0);
         saved.setCreatedAt(LocalDateTime.now());
         when(notificationMapper.selectById(556L)).thenReturn(saved);
+    }
+
+    private double intercepted(String direction) {
+        return meterRegistry.get("stellar.block.intercepted")
+                .tag("service", "notification")
+                .tag("scene", "notification_persist")
+                .tag("direction", direction)
+                .counter()
+                .count();
     }
 }

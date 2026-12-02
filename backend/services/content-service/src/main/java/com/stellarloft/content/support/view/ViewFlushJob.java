@@ -1,6 +1,8 @@
 package com.stellarloft.content.support.view;
 
 import com.baomidou.mybatisplus.core.toolkit.IdWorker;
+import com.stellarloft.common.redis.InMemoryLeaseLock;
+import com.stellarloft.common.redis.LeaseLock;
 import com.stellarloft.content.entity.PostViewDaily;
 import com.stellarloft.content.entity.QuestionViewDaily;
 import com.stellarloft.content.map.PostMapper;
@@ -49,6 +51,7 @@ public class ViewFlushJob {
     private final AtomicBoolean flushQueued = new AtomicBoolean();
     private final ThreadPoolExecutor flushExecutor;
     private final Duration shutdownTimeout;
+    private final LeaseLock<?> leaseLock;
 
     public ViewFlushJob(ViewCounter counter,
                         ViewDailyBuffer dailyBuffer,
@@ -98,6 +101,24 @@ public class ViewFlushJob {
                  PlatformTransactionManager transactionManager,
                  Duration shutdownTimeout,
                  MeterRegistry meterRegistry) {
+        this(counter, dailyBuffer, postMapper, questionMapper, postViewMapper, questionViewMapper,
+                receiptMapper, transactionManager, shutdownTimeout, meterRegistry, new InMemoryLeaseLock());
+    }
+
+    public ViewFlushJob(ViewCounter counter, ViewDailyBuffer dailyBuffer, PostMapper postMapper,
+                        QuestionMapper questionMapper, PostViewMapper postViewMapper,
+                        QuestionViewMapper questionViewMapper, ViewReceiptMapper receiptMapper,
+                        PlatformTransactionManager transactionManager, MeterRegistry meterRegistry,
+                        LeaseLock<?> leaseLock) {
+        this(counter, dailyBuffer, postMapper, questionMapper, postViewMapper, questionViewMapper,
+                receiptMapper, transactionManager, SHUTDOWN_TIMEOUT, meterRegistry, leaseLock);
+    }
+
+    private ViewFlushJob(ViewCounter counter, ViewDailyBuffer dailyBuffer, PostMapper postMapper,
+                         QuestionMapper questionMapper, PostViewMapper postViewMapper,
+                         QuestionViewMapper questionViewMapper, ViewReceiptMapper receiptMapper,
+                         PlatformTransactionManager transactionManager, Duration shutdownTimeout,
+                         MeterRegistry meterRegistry, LeaseLock<?> leaseLock) {
         if (shutdownTimeout.isNegative() || shutdownTimeout.isZero()) {
             throw new IllegalArgumentException("shutdownTimeout must be positive");
         }
@@ -111,6 +132,7 @@ public class ViewFlushJob {
         this.transactionTemplate = new TransactionTemplate(transactionManager);
         this.metrics = new ViewMetrics(counter, meterRegistry);
         this.shutdownTimeout = shutdownTimeout;
+        this.leaseLock = leaseLock;
         this.flushExecutor = new ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS,
                 new ArrayBlockingQueue<>(1), task -> {
                     Thread thread = new Thread(task, "view-flush");
@@ -156,8 +178,8 @@ public class ViewFlushJob {
                     () -> flushPosts(counter.claimPostCounts(BATCH_SIZE)));
             safely(ViewMetrics.FlushPhase.QUESTION_COUNT,
                     () -> flushQuestions(counter.claimQuestionCounts(BATCH_SIZE)));
-            safely(ViewMetrics.FlushPhase.POST_DAILY, this::flushPostRows);
-            safely(ViewMetrics.FlushPhase.QUESTION_DAILY, this::flushQuestionRows);
+            safely(ViewMetrics.FlushPhase.POST_DAILY, () -> flushDaily("post", this::flushPostRows));
+            safely(ViewMetrics.FlushPhase.QUESTION_DAILY, () -> flushDaily("question", this::flushQuestionRows));
         }
     }
 
@@ -272,7 +294,16 @@ public class ViewFlushJob {
         }
     }
 
-    private void flushPostRows() {
+    private void flushDaily(String type, java.util.function.Consumer<LeaseLock.Lease> flush) {
+        var acquired = leaseLock.tryAcquire("stellar:content:view-daily-flush:" + type, Duration.ofMinutes(2));
+        if (acquired.isPresent()) {
+            try (var lease = acquired.get()) {
+                flush.accept(lease);
+            }
+        }
+    }
+
+    private void flushPostRows(LeaseLock.Lease lease) {
         List<ViewDailyRow> rows = dailyBuffer.peekPostRows();
         if (rows.isEmpty()) {
             return;
@@ -280,13 +311,16 @@ public class ViewFlushJob {
         int inserted = 0;
         for (List<ViewDailyRow> chunk : partition(rows)) {
             ensureActive();
+            if (!lease.renew()) {
+                return;
+            }
             inserted += postViewMapper.insertIgnoreBatch(toPostEntities(chunk));
             dailyBuffer.ackPostRows(chunk);
         }
         log.info("浏览日表回刷（帖子）: rows={}, inserted={}", rows.size(), inserted);
     }
 
-    private void flushQuestionRows() {
+    private void flushQuestionRows(LeaseLock.Lease lease) {
         List<ViewDailyRow> rows = dailyBuffer.peekQuestionRows();
         if (rows.isEmpty()) {
             return;
@@ -294,6 +328,9 @@ public class ViewFlushJob {
         int inserted = 0;
         for (List<ViewDailyRow> chunk : partition(rows)) {
             ensureActive();
+            if (!lease.renew()) {
+                return;
+            }
             inserted += questionViewMapper.insertIgnoreBatch(toQuestionEntities(chunk));
             dailyBuffer.ackQuestionRows(chunk);
         }

@@ -53,7 +53,8 @@ public class PostController {
 
     @Operation(summary = "帖子列表（游客）",
             description = "仅已发布；支持板块/标签/作者过滤与关键词搜索（标题 + 正文）；sort=latest|hot；"
-                    + "following=true 只看关注的人（需登录，未登录返回 401）")
+                    + "following=true 只看关注的人（需登录，未登录返回 401）；"
+                    + "followingTags=true 只看我关注标签的帖子（需登录，与 following 互斥）")
     @GetMapping
     public ApiResponse<PageResult<PostListItemResponse>> list(
             @RequestParam(name = "page", defaultValue = "1")
@@ -72,10 +73,11 @@ public class PostController {
             @RequestParam(name = "sort", defaultValue = "latest")
             @Pattern(regexp = "latest|hot", message = "sort 仅支持 latest / hot") String sort,
             @RequestParam(name = "following", defaultValue = "false") boolean following,
+            @RequestParam(name = "followingTags", defaultValue = "false") boolean followingTags,
             @AuthenticationPrincipal AuthPrincipal currentUser) {
-        // following=true 的登录校验在 Service 层强制（查询参数无法被 Security 规则拦截）
+        // following / followingTags 的登录校验与互斥校验都在 Service 层强制（查询参数无法被 Security 规则拦截）
         return ApiResponse.ok(postService.pagePublished(page, pageSize, boardId, tagId, authorId, keyword, sort,
-                following, currentUser == null ? null : currentUser.userId()));
+                following, followingTags, currentUser == null ? null : currentUser.userId()));
     }
 
     @Operation(summary = "我的帖子（含草稿/待审/未通过）",

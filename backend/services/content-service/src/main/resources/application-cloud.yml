@@ -23,5 +23,11 @@ spring:
 
 stellar:
   datasource:
+    # Without a dedicated replica the read and write pools share STELLAR_DB_URL and count against the same MySQL connection budget.
+    rw-split:
+      read:
+        jdbc-url: ${STELLAR_DB_READ_URL:${STELLAR_DB_URL:jdbc:mysql://175.24.132.52:3306/stellarloft?useUnicode=true&characterEncoding=UTF-8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true&createDatabaseIfNotExist=true&connectTimeout=3000&socketTimeout=8000}}
+        username: ${STELLAR_DB_READ_USERNAME:${STELLAR_DB_USERNAME:root}}
+        password: "${STELLAR_DB_READ_PASSWORD:${STELLAR_DB_PASSWORD:}}"
     budget:
       fail-fast: true

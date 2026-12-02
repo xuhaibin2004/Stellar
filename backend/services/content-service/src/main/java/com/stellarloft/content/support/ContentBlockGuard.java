@@ -2,6 +2,7 @@ package com.stellarloft.content.support;
 
 import com.stellarloft.common.api.BizException;
 import com.stellarloft.common.api.ErrorCode;
+import com.stellarloft.common.metrics.BlockMetrics;
 import com.stellarloft.content.client.UserFacade;
 import com.stellarloft.identity.api.BlockPair;
 import lombok.RequiredArgsConstructor;
@@ -83,12 +84,15 @@ public class ContentBlockGuard {
         }
         for (Long targetId : targets) {
             if (blocked.contains(new BlockPair(targetId, actorId))) {
+                BlockMetrics.recordIntercepted("content", "write_guard",
+                        true, blocked.contains(new BlockPair(actorId, targetId)));
                 log.debug("互动被对方拉黑拦截: actorId={}, targetId={}", actorId, targetId);
                 throw new BizException(ErrorCode.STATE_NOT_ALLOWED, TARGET_BLOCKED_MESSAGE);
             }
         }
         for (Long targetId : targets) {
             if (blocked.contains(new BlockPair(actorId, targetId))) {
+                BlockMetrics.recordIntercepted("content", "write_guard", false, true);
                 log.debug("互动被自身拉黑拦截: actorId={}, targetId={}", actorId, targetId);
                 throw new BizException(ErrorCode.STATE_NOT_ALLOWED, ACTOR_BLOCKED_MESSAGE);
             }

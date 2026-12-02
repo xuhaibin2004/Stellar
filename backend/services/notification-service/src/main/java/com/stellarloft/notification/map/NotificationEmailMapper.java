@@ -3,6 +3,8 @@ package com.stellarloft.notification.map;
 import com.stellarloft.mail.api.MailCategoryRef;
 import com.stellarloft.notification.vo.NotificationResponse;
 import com.stellarloft.notification.entity.Notification;
+import com.stellarloft.notification.entity.NotificationDigestItem;
+import com.stellarloft.notification.domain.service.DigestGroup;
 
 /**
  * 站内通知 → 邮件类别 / 站内路径的防腐层。
@@ -47,28 +49,73 @@ public final class NotificationEmailMapper {
         if (notification == null) {
             return "/notifications";
         }
-        if (notification.questionId() != null) {
-            // 顺序：?query 必须在 #hash 之前；问题评论不挂在回答下：没有 #answer- 锚点，优先定位到具体评论
-            if (notification.questionCommentId() != null) {
-                return "/questions/" + notification.questionId()
-                        + "?questionComment=" + notification.questionCommentId();
-            }
-            String anchor = notification.answerId() != null ? "#answer-" + notification.answerId() : "";
-            if (notification.answerCommentId() != null) {
-                return "/questions/" + notification.questionId()
-                        + "?answerComment=" + notification.answerCommentId() + anchor;
-            }
-            return "/questions/" + notification.questionId() + anchor;
+        return resolveTargetPath(notification.type(), null,
+                notification.questionId(), notification.answerId(),
+                notification.answerCommentId(), notification.questionCommentId(),
+                notification.postId(), notification.commentId(),
+                notification.actor() == null ? null : notification.actor().id());
+    }
+
+    /**
+     * 摘要分组样本的站内相对路径：分组只保留聚合 key 与 6 个目标 ID，
+     * 通知类型知识缺失时按分组名（FOLLOW / REPORT）与 ID 组合降级推断，老快照行缺 ID 也能兜底。
+     */
+    public static String linkPathOf(DigestGroup group) {
+        if (group == null) {
+            return "/notifications";
         }
-        if (Notification.TYPE_FOLLOW_USER.equals(notification.type()) && notification.actor() != null) {
-            return "/users/" + notification.actor().id();
+        return resolveTargetPath(null, group.groupKey().name(),
+                group.questionId(), group.answerId(),
+                group.answerCommentId(), group.questionCommentId(),
+                group.postId(), group.commentId(), group.actorId());
+    }
+
+    /**
+     * 站内摘要分组快照的站内相对路径：与 {@link #linkPathOf(DigestGroup)} 同口径，
+     * 供 {@code NotificationDigestConverter} 为 API 响应填充权威 {@code targetPath}。
+     */
+    public static String linkPathOf(NotificationDigestItem item) {
+        if (item == null) {
+            return "/notifications";
         }
-        if (Notification.TYPE_REPORT_RESULT.equals(notification.type())) {
+        return resolveTargetPath(null, item.getGroupKey(),
+                item.getQuestionId(), item.getAnswerId(),
+                item.getAnswerCommentId(), item.getQuestionCommentId(),
+                item.getPostId(), item.getCommentId(), item.getActorId());
+    }
+
+    /**
+     * 共享跳转路径计算（纯函数）。分支顺序不可调换：
+     * 问题优先（?query 必须在 #hash 之前；问题评论不挂在回答下，没有 #answer- 锚点）
+     * → 关注走触发者主页 → 举报走「我的举报」→ 帖子（带评论锚点）→ 通知页兜底。
+     *
+     * @param notificationType 通知类型常量（摘要分组场景为 null）
+     * @param groupKeyName     摘要分组 key 名（单条通知场景为 null）
+     */
+    private static String resolveTargetPath(String notificationType, String groupKeyName,
+                                            Long questionId, Long answerId,
+                                            Long answerCommentId, Long questionCommentId,
+                                            Long postId, Long commentId, Long actorId) {
+        if (questionId != null) {
+            if (questionCommentId != null) {
+                return "/questions/" + questionId + "?questionComment=" + questionCommentId;
+            }
+            String anchor = answerId != null ? "#answer-" + answerId : "";
+            if (answerCommentId != null) {
+                return "/questions/" + questionId + "?answerComment=" + answerCommentId + anchor;
+            }
+            return "/questions/" + questionId + anchor;
+        }
+        boolean follow = Notification.TYPE_FOLLOW_USER.equals(notificationType) || "FOLLOW".equals(groupKeyName);
+        if (follow && actorId != null) {
+            return "/users/" + actorId;
+        }
+        boolean report = Notification.TYPE_REPORT_RESULT.equals(notificationType) || "REPORT".equals(groupKeyName);
+        if (report) {
             return "/reports/mine";
         }
-        if (notification.postId() != null) {
-            return "/posts/" + notification.postId()
-                    + (notification.commentId() != null ? "#comment-" + notification.commentId() : "");
+        if (postId != null) {
+            return "/posts/" + postId + (commentId != null ? "#comment-" + commentId : "");
         }
         return "/notifications";
     }

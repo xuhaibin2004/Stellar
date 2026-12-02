@@ -2,10 +2,14 @@ package com.stellarloft.identity.service;
 
 import com.stellarloft.common.api.BizException;
 import com.stellarloft.common.api.ErrorCode;
+import com.stellarloft.identity.api.AdminReputationAdjustResponse;
+import com.stellarloft.identity.api.AdminUserItem;
 import com.stellarloft.identity.api.UserFacade;
 import com.stellarloft.identity.entity.User;
 import org.springframework.util.StringUtils;
 
+import java.util.Collection;
+import java.util.Map;
 import java.util.Optional;
 
 /**
@@ -39,6 +43,42 @@ public interface UserService extends UserFacade {
 
     /** 仅当当前未设置密码（password_hash 为空）时写入初始密码哈希；返回是否更新成功 */
     boolean setInitialPasswordHash(Long userId, String passwordHash);
+
+    // ===== 身份与激励后台闭环轮次新增（governance AdminUserController 经 Feign 代理） =====
+
+    /**
+     * 角色升降（identity 侧第二道防线：操作者必须 ACTIVE ADMIN）。变更成功即吊销全部令牌
+     * （JWT 内嵌旧 role）并驱逐双侧缓存；审计由 governance 写（USER_ROLE_CHANGE），本方法不落审计。
+     */
+    AdminUserItem updateRole(Long operatorId, Long targetId, String role);
+
+    /**
+     * 停用账号（DISABLED）：清空 banned_until / muted_until（DISABLED 不携带任何处罚到期时间）、
+     * 记 punish_reason、吊销全部令牌；目标为 ADMIN → 403。
+     */
+    AdminUserItem disableUser(Long operatorId, Long targetId, String reason);
+
+    /**
+     * 启用账号：DISABLED → ACTIVE 并清空全部处罚字段；BANNED → 409/20005（严禁旁路解封）；
+     * ACTIVE 幂等返回。
+     */
+    AdminUserItem enableUser(Long operatorId, Long targetId);
+
+    /**
+     * 管理员人工调分：显式 delta + reason，行锁按 0 下限截断（applied==0 不写流水行），
+     * 流水带 operator_id / reason；返回前后声望与实际生效值。
+     */
+    AdminReputationAdjustResponse adjustReputationByAdmin(Long operatorId, Long targetId,
+                                                          Integer delta, String reason);
+
+    /**
+     * 批量查角色（治理运营轮次新增）：治理批量审核 / 批量处置的 O(1) 预检专用，
+     * 一次返回多个用户的角色（id -> role）。
+     *
+     * <p>fail-closed 语义：不存在的用户 / 已注销用户（逻辑删除）不在结果 Map 中，
+     * 调用方按「缺失 = 作者已注销」处理；不校验 status，与 {@link #roleOf(Long)} 口径一致。
+     */
+    Map<Long, String> rolesOf(Collection<Long> userIds);
 
     static void requireVerifiedEmail(User user) {
         if (user == null || !StringUtils.hasText(user.getEmail()) || user.getEmailVerifiedAt() == null) {

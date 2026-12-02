@@ -32,6 +32,9 @@ import java.util.regex.Pattern;
  *
  * <p>删除顺序固定为「逻辑删除内容 → 物理删除关联 → 清空采纳 → 重算计数」，
  * 避免手写 delta 在并发/历史数据下漂移；跨域计数与声望修正以返回值交给 identity 回写。
+ *
+ * <p>标签关注（V52）：关注行属于「物理删除关联」，{@code t_tag.follower_count} 属于「重算计数」。
+ * 重算范围必须在删除关注行<b>之前</b>采集，漏掉这一步会让关注数永久虚高。
  */
 @Slf4j
 @Service
@@ -82,6 +85,9 @@ public class ContentAccountPurgeService {
         List<Long> affectedPostIds = distinct(purgeMapper.selectAffectedPostIds(userId));
         List<Long> affectedQuestionIds = distinct(purgeMapper.selectAffectedQuestionIds(userId));
         List<Long> affectedAnswerIds = distinct(purgeMapper.selectAffectedAnswerIds(userId));
+        // 标签关注（V52）：关注行删除后 follower_count 必须 COUNT 重算，否则关注数永久虚高。
+        // 必须在 deleteTagFollowsByUser 之前取，否则拿不到重算范围。
+        List<Long> followedTagIds = distinct(purgeMapper.selectFollowedTagIdsByUser(userId));
         List<Long> votedPostCommentIds = distinct(purgeMapper.selectPostCommentIdsVotedByUser(userId));
         List<Long> votedAnswerCommentIds = distinct(purgeMapper.selectAnswerCommentIdsVotedByUser(userId));
         List<Long> votedQuestionCommentIds = distinct(purgeMapper.selectQuestionCommentIdsVotedByUser(userId));
@@ -117,6 +123,7 @@ public class ContentAccountPurgeService {
 
         forEachBatch(postIds, purgeMapper::deletePostTags);
         forEachBatch(questionIds, purgeMapper::deleteQuestionTags);
+        purgeMapper.deleteTagFollowsByUser(userId);
         purgeMapper.deletePostLikesByUser(userId);
         purgeMapper.deletePostFavoritesByUser(userId);
         purgeMapper.deleteAnswerVotesByUser(userId);
@@ -140,16 +147,18 @@ public class ContentAccountPurgeService {
         forEachBatch(affectedQuestionIds, purgeMapper::recomputeQuestionCounters);
         forEachBatch(boardIds, purgeMapper::recomputeBoardCounters);
         forEachBatch(tagIds, purgeMapper::recomputeTagCounters);
+        forEachBatch(followedTagIds, purgeMapper::recomputeTagFollowerCounts);
         forEachBatch(votedPostCommentIds, purgeMapper::recomputePostCommentVotes);
         forEachBatch(votedAnswerCommentIds, purgeMapper::recomputeAnswerCommentVotes);
         forEachBatch(votedQuestionCommentIds, purgeMapper::recomputeQuestionCommentVotes);
 
         userUploadMapper.deleteByUser(userId, "content");
 
-        log.info("账号内容清理完成: userId={}, posts={}, questions={}, answers={}, comments={}, uploads={}",
+        log.info("账号内容清理完成: userId={}, posts={}, questions={}, answers={}, comments={}, uploads={}, "
+                        + "followedTags={}",
                 userId, postIds.size(), questionIds.size(), finalAnswerIds.size(),
                 finalPostCommentIds.size() + finalAnswerCommentIds.size() + finalQuestionCommentIds.size(),
-                uploadPaths.size());
+                uploadPaths.size(), followedTagIds.size());
         return new ContentPurgeResult(postIds.size(), questionIds.size(), finalAnswerIds.size(),
                 finalPostCommentIds.size() + finalAnswerCommentIds.size() + finalQuestionCommentIds.size(),
                 postRevocations, answerRevocations, answerCountDeltas, reputationAdjustments, uploadPaths);

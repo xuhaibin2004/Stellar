@@ -9,6 +9,15 @@
     "burst": 20
   },
   {
+    "resource": "stellar_account_sensitive_api",
+    "resourceMode": 1,
+    "grade": 1,
+    "count": 80,
+    "intervalSec": 1,
+    "controlBehavior": 0,
+    "burst": 20
+  },
+  {
     "resource": "stellar_upload_api",
     "resourceMode": 1,
     "grade": 1,
@@ -88,6 +97,15 @@
     "intervalSec": 1,
     "controlBehavior": 0,
     "burst": 50
+  },
+  {
+    "resource": "stellar-notification-sse-route",
+    "resourceMode": 0,
+    "grade": 1,
+    "count": 500,
+    "intervalSec": 1,
+    "controlBehavior": 0,
+    "burst": 100
   },
   {
     "resource": "stellar-notification-route",

@@ -44,6 +44,14 @@ class OutboxWriterTest {
     }
 
     @Test
+    void rejectsBlankAggregateKeyBeforeInsert() {
+        OutboxWriter writer = new OutboxWriter(outboxMapper, objectMapper);
+        assertThatThrownBy(() -> writer.append("content", "T", "E", " ", Map.of()))
+                .isInstanceOf(IllegalArgumentException.class);
+        verify(outboxMapper, never()).insert(any());
+    }
+
+    @Test
     void usesSuppliedEventIdForDeterministicDedupe() {
         when(outboxMapper.insert(any(OutboxMessage.class))).thenReturn(1);
         OutboxWriter writer = new OutboxWriter(outboxMapper, objectMapper);

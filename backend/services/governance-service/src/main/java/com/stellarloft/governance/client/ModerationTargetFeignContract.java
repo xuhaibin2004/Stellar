@@ -13,6 +13,9 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestParam;
 
+import java.util.Collection;
+import java.util.Map;
+
 /**
  * 下游领域服务 {@code /internal/moderation/targets} 统一 Feign 契约。
  */
@@ -26,6 +29,11 @@ public interface ModerationTargetFeignContract {
     @GetMapping("/{targetType}/{targetId}/admin-ref")
     ApiResponse<AdminTargetRef> adminRef(@PathVariable("targetType") String targetType,
                                          @PathVariable("targetId") Long targetId);
+
+    /** 批量后台引用（治理运营轮次新增）：一次 RPC 返回多个目标，缺失键 = 目标已不存在 */
+    @PostMapping("/{targetType}/admin-refs")
+    ApiResponse<Map<Long, AdminTargetRef>> adminRefs(@PathVariable("targetType") String targetType,
+                                                     @RequestBody Collection<Long> targetIds);
 
     @PostMapping("/{targetType}/{targetId}/flag")
     ApiResponse<AdminTargetRef> applyFlag(@PathVariable("targetType") String targetType,

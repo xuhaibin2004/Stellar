@@ -128,6 +128,21 @@ public interface UserMapper extends BaseMapper<User> {
     int anonymizeForDeletion(@Param("userId") Long userId);
 
     /**
+     * 注销冻结（V54）：ACTIVE → DISABLED 并打上注销冻结标记，返回 0 = 账号已不在 ACTIVE。
+     *
+     * <p>用条件更新而不是「先读后写」：并发 confirm 时只有一个请求能把账号从 ACTIVE 推进到冻结态，
+     * 其余请求拿到 0 后重读即可判断是「已被并发冻结」还是「账号已被停用 / 封禁 / 注销」。
+     *
+     * <p>调用方必须在<b>同一事务</b>内立刻吊销全部令牌：本方法只改状态，
+     * 而已经签发出去的 access token 仍能用满一个生命周期，只有用户级 min_iat 才能立刻作废。
+     */
+    @Update("UPDATE t_user SET status = 'DISABLED', deletion_frozen_at = #{now}, "
+            + "banned_until = NULL, muted_until = NULL, punish_reason = #{reason} "
+            + "WHERE id = #{userId} AND status = 'ACTIVE' AND deleted = 0")
+    int freezeForDeletion(@Param("userId") Long userId, @Param("now") LocalDateTime now,
+                          @Param("reason") String reason);
+
+    /**
      * 声望旧值（FOR UPDATE 行锁，必须在事务内调用；用户不存在/已注销返回 null）。
      * 锁顺序约定：每个业务流先改业务行、最后改用户行——禁止在持有用户行锁时回头更新业务行。
      */
@@ -147,4 +162,14 @@ public interface UserMapper extends BaseMapper<User> {
      */
     @Update("UPDATE t_user SET reputation = reputation + #{delta} WHERE id = #{userId} AND deleted = 0")
     int adjustReputation(@Param("userId") Long userId, @Param("delta") int delta);
+
+    /**
+     * 锁定读全部存活 ACTIVE ADMIN 的 ID（降级最后一名管理员前的守卫）。
+     *
+     * <p>返回 ID 列表而非 {@code COUNT(*) FOR UPDATE}：聚合 + FOR UPDATE 在 H2 与 MySQL 上的
+     * 加锁语义不一致，逐行锁定读在两边行为一致且同样阻止并发创建 / 恢复 ADMIN 的竞态窗口。
+     * 必须在事务内调用（角色变更已持有目标行锁后执行，锁序为「目标行 → ADMIN 集合」升序无回环）。
+     */
+    @Select("SELECT id FROM t_user WHERE role = 'ADMIN' AND status = 'ACTIVE' AND deleted = 0 FOR UPDATE")
+    List<Long> selectActiveAdminIdsForUpdate();
 }

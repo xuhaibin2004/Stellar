@@ -1,7 +1,9 @@
 package com.stellarloft.governance.controller;
 
 import com.stellarloft.governance.vo.AdminAnnouncementItem;
+import com.stellarloft.governance.vo.AnnouncementReadStatsResponse;
 import com.stellarloft.governance.dto.AnnouncementSaveRequest;
+import com.stellarloft.governance.dto.AnnouncementScheduleRequest;
 import com.stellarloft.governance.service.AnnouncementService;
 import com.stellarloft.common.api.ApiResponse;
 import com.stellarloft.common.api.PageResult;
@@ -33,7 +35,7 @@ import org.springframework.web.bind.annotation.RestController;
  * 公告管理（仅 ADMIN：站点级配置与运营数据）。
  * URL 规则（/api/admin/** → MODERATOR/ADMIN）之外，方法级再收紧到 ADMIN。
  */
-@Tag(name = "审核-公告管理", description = "公告 CRUD / 发布 / 归档（仅 ADMIN）")
+@Tag(name = "审核-公告管理", description = "公告 CRUD / 定时发布 / 发布 / 归档 / 已读统计（仅 ADMIN）")
 @Validated
 @RestController
 @RequestMapping("/api/admin/announcements")
@@ -43,11 +45,12 @@ public class AdminAnnouncementController {
 
     private final AnnouncementService announcementService;
 
-    @Operation(summary = "后台公告列表", description = "status=ALL|DRAFT|PUBLISHED|ARCHIVED（默认 ALL）")
+    @Operation(summary = "后台公告列表", description = "status=ALL|DRAFT|SCHEDULED|PUBLISHED|ARCHIVED（默认 ALL）")
     @GetMapping
     public ApiResponse<PageResult<AdminAnnouncementItem>> list(
             @RequestParam(name = "status", defaultValue = "ALL")
-            @Pattern(regexp = "ALL|DRAFT|PUBLISHED|ARCHIVED", message = "status 仅支持 ALL / DRAFT / PUBLISHED / ARCHIVED")
+            @Pattern(regexp = "ALL|DRAFT|SCHEDULED|PUBLISHED|ARCHIVED",
+                    message = "status 仅支持 ALL / DRAFT / SCHEDULED / PUBLISHED / ARCHIVED")
             String status,
             @RequestParam(name = "page", defaultValue = "1")
             @Min(value = 1, message = "page 至少为 1") int page,
@@ -75,7 +78,31 @@ public class AdminAnnouncementController {
         return ApiResponse.ok(announcementService.update(currentUser.userId(), id, request));
     }
 
-    @Operation(summary = "发布公告", description = "DRAFT/ARCHIVED → PUBLISHED；重复发布幂等")
+    @Operation(summary = "设置定时发布", description = "DRAFT/SCHEDULED(调整时间)/ARCHIVED → SCHEDULED；已发布 → 409")
+    @PostMapping("/{id}/schedule")
+    public ApiResponse<AdminAnnouncementItem> schedule(
+            @PathVariable("id") @Positive(message = "公告 ID 不合法") Long id,
+            @Valid @RequestBody AnnouncementScheduleRequest request,
+            @AuthenticationPrincipal AuthPrincipal currentUser) {
+        return ApiResponse.ok(announcementService.schedule(currentUser.userId(), id, request));
+    }
+
+    @Operation(summary = "撤销定时发布", description = "SCHEDULED → DRAFT 并清空排期；已到点被自动发布 → 409")
+    @PostMapping("/{id}/cancel-schedule")
+    public ApiResponse<AdminAnnouncementItem> cancelSchedule(
+            @PathVariable("id") @Positive(message = "公告 ID 不合法") Long id,
+            @AuthenticationPrincipal AuthPrincipal currentUser) {
+        return ApiResponse.ok(announcementService.cancelSchedule(currentUser.userId(), id));
+    }
+
+    @Operation(summary = "已读统计", description = "已读用户数 / 已确认强制弹窗用户数")
+    @GetMapping("/{id}/stats")
+    public ApiResponse<AnnouncementReadStatsResponse> readStats(
+            @PathVariable("id") @Positive(message = "公告 ID 不合法") Long id) {
+        return ApiResponse.ok(announcementService.readStats(id));
+    }
+
+    @Operation(summary = "发布公告", description = "DRAFT/SCHEDULED(提前发布)/ARCHIVED → PUBLISHED；重复发布幂等")
     @PostMapping("/{id}/publish")
     public ApiResponse<AdminAnnouncementItem> publish(
             @PathVariable("id") @Positive(message = "公告 ID 不合法") Long id,

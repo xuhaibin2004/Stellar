@@ -59,7 +59,9 @@ public class RecommendationController {
             @PathVariable("id") @Positive(message = "帖子 ID 不合法") Long id,
             @RequestParam(name = "limit", defaultValue = "5")
             @Min(value = 1, message = "limit 至少为 1")
-            @Max(value = 10, message = "limit 最多 10") int limit) {
-        return ApiResponse.ok(recommendationService.relatedPosts(id, limit));
+            @Max(value = 10, message = "limit 最多 10") int limit,
+            @AuthenticationPrincipal AuthPrincipal currentUser) {
+        return ApiResponse.ok(recommendationService.relatedPosts(
+                id, limit, currentUser == null ? null : currentUser.userId()));
     }
 }

@@ -2,8 +2,12 @@ package com.stellarloft.content.map;
 
 import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Param;
+import org.apache.ibatis.annotations.Delete;
 
 public interface ViewReceiptMapper {
+
+    @Delete("DELETE FROM t_view_flush_receipt WHERE created_at < #{before} LIMIT #{limit}")
+    int deleteBefore(@Param("before") java.time.LocalDateTime before, @Param("limit") int limit);
 
     @Insert("""
             INSERT IGNORE INTO t_view_flush_receipt

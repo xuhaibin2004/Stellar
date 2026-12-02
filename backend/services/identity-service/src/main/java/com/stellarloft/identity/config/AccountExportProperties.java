@@ -15,6 +15,8 @@ public class AccountExportProperties {
 
     private int retentionDays = 7;
 
+    private int cleanupMaxBatches = 20;
+
     /** 单个导出 ZIP 上限（字节）；超出即 FAILED，避免 BLOB/内存无界增长。 */
     private long maxBytes = 32L * 1024 * 1024;
 

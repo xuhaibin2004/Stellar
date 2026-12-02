@@ -7,6 +7,7 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
@@ -25,14 +26,38 @@ public class ModerationAuditTemplate {
 
     public <T> T execute(Long operatorId, String action, String targetType, Long targetId,
                          String detail, Supplier<T> remoteAction, Runnable afterSuccess) {
+        return doExecute(operatorId, action, targetType, targetId, detail, remoteAction, afterSuccess, null);
+    }
+
+    /**
+     * 带「结果化终态文案」的变体：PENDING 行先落 {@code pendingDetail}（远端结果未知时的占位），
+     * 远端成功后按 {@code finalDetailFn.apply(result)} 生成最终文案，与 SUCCESS 状态同一条 UPDATE 写入；
+     * 远端失败时 PENDING/FAILED 行保留 pendingDetail（结果既未发生也无从得知）。
+     *
+     * <p>适用于审计文案依赖远端结果的动作，如人工调分（nominal 与 applied 可能不同）。
+     */
+    public <T> T execute(Long operatorId, String action, String targetType, Long targetId,
+                         String pendingDetail, Function<T, String> finalDetailFn,
+                         Supplier<T> remoteAction, Runnable afterSuccess) {
+        return doExecute(operatorId, action, targetType, targetId, pendingDetail, remoteAction, afterSuccess,
+                finalDetailFn);
+    }
+
+    private <T> T doExecute(Long operatorId, String action, String targetType, Long targetId,
+                            String pendingDetail, Supplier<T> remoteAction, Runnable afterSuccess,
+                            Function<T, String> finalDetailFn) {
         Long auditId = newTransaction().execute(status ->
-                moderationLogService.begin(operatorId, action, targetType, targetId, detail));
+                moderationLogService.begin(operatorId, action, targetType, targetId, pendingDetail));
         boolean remoteSucceeded = false;
         try {
             T result = remoteAction.get();
             remoteSucceeded = true;
             newTransaction().executeWithoutResult(status -> {
-                moderationLogService.markSuccess(auditId);
+                if (finalDetailFn != null) {
+                    moderationLogService.markSuccess(auditId, finalDetailFn.apply(result));
+                } else {
+                    moderationLogService.markSuccess(auditId);
+                }
                 if (afterSuccess != null) {
                     afterSuccess.run();
                 }

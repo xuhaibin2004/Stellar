@@ -24,13 +24,17 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 /**
  * SSE 真实 Tomcat 端到端集成测试（ERR-03 / ERR-02 / ERR-04）：
- * 验证 JWT 鉴权建连、首帧 unread、实时推送事件、第 6 连接挤占及断连全过程零 ERROR 日志。
+ * 验证 JWT 鉴权建连、首帧 unread、实时推送事件、第 6 连接挤占及断连全过程零 ERROR 日志；
+ * 以及 announcement_popup 全站广播到所有在线用户且零 t_notification 写扩散。
  */
 @SpringBootTest(
         classes = StellarNotificationApplication.class,
@@ -41,6 +45,10 @@ import static org.mockito.Mockito.when;
                 "stellar.redis.enabled=false",
                 "spring.flyway.enabled=false",
                 "spring.task.scheduling.enabled=false",
+                // 冒烟环境没有 governance 服务：保留一次必然失败的启动首拉（证明 Feign Supplier 已接线），
+                // 但关掉退避重试与周期对账，避免测试日志刷屏与不确定时序
+                "stellar.moderation.sensitive-lexicon.sync-enabled=false",
+                "stellar.moderation.sensitive-lexicon.startup-retries=false",
                 "spring.datasource.url=jdbc:h2:mem:sse_it;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
                 "spring.datasource.driver-class-name=org.h2.Driver",
                 "spring.datasource.username=sa",
@@ -136,6 +144,70 @@ class NotificationSseIntegrationTest {
             }
             rootLogger.detachAppender(errorWatcher);
         }
+    }
+
+    @Test
+    void announcementPopupBroadcastReachesEveryConnectedUserWithoutNotificationWrites() throws Exception {
+        // stellar.redis.enabled=false：broadcast 退化为本地 deliverBroadcast，扇出给本机全部在线连接
+        long userA = 9101L;
+        long userB = 9102L;
+        when(notificationService.countUnread(userA)).thenReturn(0);
+        when(notificationService.countUnread(userB)).thenReturn(0);
+
+        HttpClient client = HttpClient.newBuilder()
+                .connectTimeout(Duration.ofSeconds(5))
+                .build();
+        List<HttpResponse<java.io.InputStream>> openStreams = new ArrayList<>();
+        try {
+            HttpResponse<java.io.InputStream> streamA =
+                    openStream(client, jwtTokenProvider.createAccessToken(userA, "USER"));
+            openStreams.add(streamA);
+            HttpResponse<java.io.InputStream> streamB =
+                    openStream(client, jwtTokenProvider.createAccessToken(userB, "USER"));
+            openStreams.add(streamB);
+
+            notificationStreamService.broadcast("announcement_popup",
+                    Map.of("announcementId", 1, "title", "维护公告"));
+
+            BufferedReader readerA = new BufferedReader(
+                    new InputStreamReader(streamA.body(), StandardCharsets.UTF_8));
+            BufferedReader readerB = new BufferedReader(
+                    new InputStreamReader(streamB.body(), StandardCharsets.UTF_8));
+            // 每个连接先读到建连首帧 unread，再到弹窗帧（per-connection 串行写保证顺序）
+            assertThat(readFrame(readerA)).contains("event:unread");
+            assertThat(readFrame(readerB)).contains("event:unread");
+            assertThat(readFrame(readerA))
+                    .contains("event:announcement_popup")
+                    .contains("维护公告");
+            assertThat(readFrame(readerB))
+                    .contains("event:announcement_popup")
+                    .contains("维护公告");
+
+            // 弹窗广播绝不写 t_notification：除建连 unread 计数查询外，NotificationService 零交互
+            verify(notificationService).countUnread(userA);
+            verify(notificationService).countUnread(userB);
+            verifyNoMoreInteractions(notificationService);
+        } finally {
+            for (HttpResponse<java.io.InputStream> resp : openStreams) {
+                try {
+                    resp.body().close();
+                } catch (Exception ignored) {
+                }
+            }
+        }
+    }
+
+    /** 读到一个 SSE 帧（空行边界为止），供弹窗广播断言使用。 */
+    private String readFrame(BufferedReader reader) throws Exception {
+        StringBuilder frame = new StringBuilder();
+        String line;
+        while ((line = reader.readLine()) != null) {
+            if (line.isEmpty() && frame.length() > 0) {
+                break;
+            }
+            frame.append(line).append('\n');
+        }
+        return frame.toString();
     }
 
     private HttpResponse<java.io.InputStream> openStream(HttpClient client, String token) throws Exception {

@@ -11,10 +11,11 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 /** Redis 分布式租约锁：SET NX PX 获取，Lua 按 owner 续期与释放。 */
 @Slf4j
-public class RedisLeaseLock {
+public class RedisLeaseLock implements LeaseLock<RedisLeaseLock.Lease> {
 
     private static final RedisScript<Long> RENEW_SCRIPT = script("""
             if redis.call('GET', KEYS[1]) == ARGV[1] then
@@ -31,6 +32,7 @@ public class RedisLeaseLock {
             """);
 
     private final StringRedisTemplate redis;
+    private final AtomicLong lastWarningAt = new AtomicLong();
 
     public RedisLeaseLock(StringRedisTemplate redis) {
         this.redis = redis;
@@ -44,11 +46,16 @@ public class RedisLeaseLock {
             throw new IllegalArgumentException("租约 TTL 必须为正数");
         }
         String owner = UUID.randomUUID().toString();
-        Boolean acquired = redis.opsForValue().setIfAbsent(key, owner, ttl);
-        return Boolean.TRUE.equals(acquired) ? Optional.of(new Lease(key, owner, ttl)) : Optional.empty();
+        try {
+            Boolean acquired = redis.opsForValue().setIfAbsent(key, owner, ttl);
+            return Boolean.TRUE.equals(acquired) ? Optional.of(new Lease(key, owner, ttl)) : Optional.empty();
+        } catch (RuntimeException e) {
+            warnRedisFailure("acquire", key, e);
+            return Optional.empty();
+        }
     }
 
-    public final class Lease implements AutoCloseable {
+    public final class Lease implements LeaseLock.Lease {
         private final String key;
         private final String owner;
         private final Duration ttl;
@@ -64,8 +71,13 @@ public class RedisLeaseLock {
             if (closed.get()) {
                 return false;
             }
-            Long renewed = redis.execute(RENEW_SCRIPT, List.of(key), owner, String.valueOf(ttl.toMillis()));
-            return renewed != null && renewed == 1L;
+            try {
+                Long renewed = redis.execute(RENEW_SCRIPT, List.of(key), owner, String.valueOf(ttl.toMillis()));
+                return renewed != null && renewed == 1L;
+            } catch (RuntimeException e) {
+                warnRedisFailure("renew", key, e);
+                return false;
+            }
         }
 
         public void release() {
@@ -73,7 +85,7 @@ public class RedisLeaseLock {
                 try {
                     redis.execute(RELEASE_SCRIPT, List.of(key), owner);
                 } catch (RuntimeException e) {
-                    log.warn("Redis 租约释放失败，等待 TTL 自动过期: key={}, err={}", key, e.getClass().getSimpleName());
+                    warnRedisFailure("release", key, e);
                 }
             }
         }
@@ -81,6 +93,15 @@ public class RedisLeaseLock {
         @Override
         public void close() {
             release();
+        }
+    }
+
+    private void warnRedisFailure(String operation, String key, RuntimeException error) {
+        long now = System.currentTimeMillis();
+        long last = lastWarningAt.get();
+        if (now - last >= 60_000 && lastWarningAt.compareAndSet(last, now)) {
+            log.warn("Redis lease operation failed closed: operation={}, key={}, error={}",
+                    operation, key, error.getClass().getSimpleName());
         }
     }
 

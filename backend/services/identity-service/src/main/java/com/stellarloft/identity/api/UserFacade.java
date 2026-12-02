@@ -189,6 +189,13 @@ public interface UserFacade {
     /** 声望明细分页（时间倒序）；用户不存在抛 20004，无记录返回空页 */
     PageResult<ReputationLogItem> pageReputationLogs(Long userId, int page, int pageSize);
 
+    /**
+     * 声望明细分页（带查看者）：存在性校验优先，非本人查看时双向拉黑即 403。
+     *
+     * @param viewerId 当前登录用户 ID；游客传 null
+     */
+    PageResult<ReputationLogItem> pageReputationLogs(Long userId, int page, int pageSize, Long viewerId);
+
     // ===== 以下为 @提醒与通知偏好轮次新增（只增不改） =====
 
     /**
@@ -198,6 +205,14 @@ public interface UserFacade {
      * 不含 email / phone / status；不额外过滤 status（与公开主页一致）。
      */
     UserBrief findPublicBriefByUsername(String username);
+
+    /**
+     * 按用户名取公开摘要（带查看者）：被对方拉黑 / 互黑时抛 403；
+     * 查看者自己拉黑对方时仍正常返回，便于跳转至脱敏壳页解除拉黑。
+     *
+     * @param viewerId 当前登录用户 ID；游客传 null
+     */
+    UserBrief findPublicBriefByUsername(String username, Long viewerId);
 
     /**
      * 批量把用户名解析为「存活且 ACTIVE」的用户 ID（@提醒用）。

@@ -4,6 +4,7 @@ import org.apache.ibatis.annotations.Delete;
 import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
+import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
 
 import java.time.LocalDate;
@@ -16,6 +17,14 @@ import java.time.LocalDate;
  */
 @Mapper
 public interface ContentQuotaMapper {
+
+    @Select("""
+            SELECT EXISTS (SELECT 1 FROM t_content_daily_quota
+              WHERE user_id = #{userId} AND quota_date = #{quotaDate}
+                AND quota_type = #{quotaType} AND used >= #{limit})
+            """)
+    boolean isExhausted(@Param("userId") Long userId, @Param("quotaDate") LocalDate quotaDate,
+                        @Param("quotaType") String quotaType, @Param("limit") int limit);
 
     /** 行已存在且未达上限时原子 +1；返回 1 表示占位成功 */
     @Update("""
@@ -41,6 +50,6 @@ public interface ContentQuotaMapper {
                       @Param("quotaType") String quotaType);
 
     /** 清理历史配额行 */
-    @Delete("DELETE FROM t_content_daily_quota WHERE quota_date < #{before}")
-    int deleteBefore(@Param("before") LocalDate before);
+    @Delete("DELETE FROM t_content_daily_quota WHERE quota_date < #{before} LIMIT #{limit}")
+    int deleteBefore(@Param("before") LocalDate before, @Param("limit") int limit);
 }

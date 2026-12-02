@@ -22,7 +22,6 @@ import org.springframework.dao.DuplicateKeyException;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.SimpleTransactionStatus;
-import org.springframework.transaction.support.TransactionTemplate;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -60,7 +59,7 @@ class InteractionServiceImplTest {
                 postService,
                 userFacade,
                 eventPublisher,
-                new TransactionTemplate(txManager),
+                txManager,
                 mock(ContentBlockGuard.class));
     }
 

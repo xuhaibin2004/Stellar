@@ -101,6 +101,7 @@ stellar:
     # true 使用云 Redis（限流共享 / JWT 即时吊销 / SSE 广播）；false 全部降级为单机内存实现
     enabled: ${STELLAR_REDIS_ENABLED:true}
   outbox:
+    health-producers: [identity]
     dispatch-interval-ms: ${STELLAR_OUTBOX_DISPATCH_INTERVAL_MS:2000}
     batch-size: ${STELLAR_OUTBOX_BATCH_SIZE:50}
     max-attempts: ${STELLAR_OUTBOX_MAX_ATTEMPTS:10}
@@ -124,6 +125,30 @@ stellar:
     allowed-origins: http://localhost:5173
   internal:
     token: ${STELLAR_INTERNAL_TOKEN:}
+  moderation:
+    # 静态敏感词基线（逗号分隔，NFKC 归一 + 不区分大小写的子串匹配）；留空即不启用。
+    # 命中只返回固定文案，不回显命中词、不打印词本身（见 common-core 的 SensitiveWordMatcher）。
+    # 注意：这里必须是标量字符串，动态词库的参数一律放下面的兄弟前缀 sensitive-lexicon，
+    # 两者绝不可嵌套（Spring YAML 会报绑定冲突）。
+    sensitive-words: ${STELLAR_SENSITIVE_WORDS:}
+    # 动态词库（V53 起由 governance-service 治理）：本服务注册了 FeignSensitiveWordSnapshotSupplier，
+    # 因此这里配的就是「真的会去拉词库」的参数。
+    sensitive-lexicon:
+      # 总开关：false 时协调器/发布器/订阅管理器全部不注册，退回纯静态词表
+      enabled: ${STELLAR_SENSITIVE_LEXICON_ENABLED:true}
+      # 周期版本对账开关：Redis 丢包/停服时的最终一致兜底，生产不建议关
+      sync-enabled: ${STELLAR_SENSITIVE_LEXICON_SYNC_ENABLED:true}
+      # 对账间隔（毫秒），也是 Redis 不可用时的收敛上限
+      sync-interval-ms: ${STELLAR_SENSITIVE_LEXICON_SYNC_INTERVAL_MS:30000}
+      # 首次对账延迟（毫秒），给冷启动留时间
+      sync-initial-delay-ms: ${STELLAR_SENSITIVE_LEXICON_SYNC_INITIAL_DELAY_MS:15000}
+      # 广播后的随机抖动上限（毫秒），防多实例同时回源
+      max-jitter-ms: ${STELLAR_SENSITIVE_LEXICON_MAX_JITTER_MS:300}
+      # 启动首拉失败是否按 2s / 5s / 10s 有界重试（治理服务可能比本服务起得晚）
+      startup-retries: ${STELLAR_SENSITIVE_LEXICON_STARTUP_RETRIES:true}
+      # 身份域专属灰度开关：false 时注册用户名 / 昵称 / 简介 / 技术栈 / OAuth 资料不再做敏感词校验。
+      # 这是安全降级而非功能开关——关闭时 SensitiveContentGuard 会在构造期打 WARN。
+      identity-enabled: ${STELLAR_SENSITIVE_LEXICON_IDENTITY_ENABLED:true}
   mail:
     base-url: ${STELLAR_MAIL_BASE_URL:http://localhost:5173}
   token-cleanup:

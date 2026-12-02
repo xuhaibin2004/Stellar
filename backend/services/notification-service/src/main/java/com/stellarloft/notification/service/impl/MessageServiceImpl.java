@@ -2,14 +2,16 @@ package com.stellarloft.notification.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
-import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.stellarloft.common.api.BizException;
 import com.stellarloft.common.api.ErrorCode;
 import com.stellarloft.common.api.PageResult;
+import com.stellarloft.common.metrics.BlockMetrics;
 import com.stellarloft.notification.domain.service.SensitiveContentGuard;
 import com.stellarloft.notification.service.ConversationDetail;
+import com.stellarloft.notification.vo.ConversationHideResponse;
 import com.stellarloft.notification.vo.ConversationItem;
 import com.stellarloft.notification.vo.ConversationReadResponse;
+import com.stellarloft.notification.vo.MessageDeleteResponse;
 import com.stellarloft.notification.vo.MessageRef;
 import com.stellarloft.notification.vo.MessageView;
 import com.stellarloft.notification.vo.StartConversationResponse;
@@ -17,7 +19,9 @@ import com.stellarloft.notification.converter.ConversationConverter;
 import com.stellarloft.notification.converter.MessageConverter;
 import com.stellarloft.notification.entity.Conversation;
 import com.stellarloft.notification.entity.Message;
+import com.stellarloft.notification.event.DirectMessageRecalledEvent;
 import com.stellarloft.notification.event.DirectMessageSentEvent;
+import com.stellarloft.notification.event.DirectMessageUnreadSyncEvent;
 import com.stellarloft.notification.map.ConversationMapper;
 import com.stellarloft.notification.map.MessageMapper;
 import com.stellarloft.notification.support.MessageRateLimiter;
@@ -28,16 +32,21 @@ import com.stellarloft.identity.api.BlockFacade;
 import com.stellarloft.identity.api.BlockPair;
 import com.stellarloft.identity.api.UserBrief;
 import com.stellarloft.notification.client.UserFacade;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.time.Clock;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 
@@ -49,10 +58,17 @@ import java.util.Set;
  * 全部通过后才建会话（start）与插消息，校验失败不产生孤儿会话。
  * 未读计数只走原子 SQL；会话更新、频控记录、事件发布在同一事务，
  * SSE 推送由 {@code MessageStreamListener} 在事务提交后完成。
+ *
+ * <p>历史私信口径：拉黑只拦截新的私信发送与建会话，双方既有的历史会话与历史消息
+ * 仍保留只读查看、标已读与举报举证能力，不因拉黑而删除或隐藏；
+ * 撤回 / 单向删除 / 隐藏会话均不受拉黑状态拦截（允许受害者整理自己的收件箱）。
+ *
+ * <p>会话内写路径的锁序铁律：先 {@code selectByIdForUpdate(t_conversation)} 再
+ * {@code selectByIdForUpdate(t_message)}，与 send / markRead / adminDelete /
+ * 注销清理保持一致，防止死锁。
  */
 @Slf4j
 @Service
-@RequiredArgsConstructor
 public class MessageServiceImpl implements MessageService {
 
     /** 私信内容长度上限（按 code point 计，与 t_message.content VARCHAR(1000) 对齐） */
@@ -60,6 +76,9 @@ public class MessageServiceImpl implements MessageService {
 
     /** 管理员删除后各方看到的占位文案（会话预览与消息气泡同文案） */
     public static final String DELETED_PLACEHOLDER = "该消息已被删除";
+
+    /** 发送者撤回后双方看到的共享预览占位文案（前端可结合 last_message_sender_id 渲染「你撤回了一条消息」） */
+    public static final String RECALLED_PLACEHOLDER = "该消息已撤回";
 
     private final ConversationMapper conversationMapper;
     private final MessageMapper messageMapper;
@@ -69,31 +88,82 @@ public class MessageServiceImpl implements MessageService {
     private final MessageRateLimiter messageRateLimiter;
     private final ApplicationEventPublisher eventPublisher;
     private final TransactionTemplate transactionTemplate;
+    /** 时间源：生产 Asia/Shanghai（与 JacksonConfig 全局序列化口径一致），测试注入固定时钟 */
+    private final Clock clock;
+
+    /** 撤回时间窗（秒）：发送者仅可在发送后该窗口内撤回；字段初始值即默认窗口，单测免 Spring 也是 120 */
+    @Value("${stellar.message.recall-window-seconds:120}")
+    private int recallWindowSeconds = 120;
+
+    @Autowired
+    public MessageServiceImpl(ConversationMapper conversationMapper,
+                              MessageMapper messageMapper,
+                              UserFacade userService,
+                              BlockFacade blockService,
+                              SensitiveContentGuard sensitiveWordChecker,
+                              MessageRateLimiter messageRateLimiter,
+                              ApplicationEventPublisher eventPublisher,
+                              TransactionTemplate transactionTemplate) {
+        this(conversationMapper, messageMapper, userService, blockService, sensitiveWordChecker,
+                messageRateLimiter, eventPublisher, transactionTemplate,
+                Clock.system(ZoneId.of("Asia/Shanghai")));
+    }
+
+    /**
+     * 测试缝：注入固定时钟控制撤回时间窗。未标 {@code @Autowired}——Spring 只认上面的 8 参构造器；
+     * 本服务既有测试位于 {@code .service} 包（非 impl 同包），故不能收窄为包私有。
+     */
+    public MessageServiceImpl(ConversationMapper conversationMapper,
+                              MessageMapper messageMapper,
+                              UserFacade userService,
+                              BlockFacade blockService,
+                              SensitiveContentGuard sensitiveWordChecker,
+                              MessageRateLimiter messageRateLimiter,
+                              ApplicationEventPublisher eventPublisher,
+                              TransactionTemplate transactionTemplate,
+                              Clock clock) {
+        this.conversationMapper = conversationMapper;
+        this.messageMapper = messageMapper;
+        this.userService = userService;
+        this.blockService = blockService;
+        this.sensitiveWordChecker = sensitiveWordChecker;
+        this.messageRateLimiter = messageRateLimiter;
+        this.eventPublisher = eventPublisher;
+        this.transactionTemplate = transactionTemplate;
+        this.clock = clock;
+    }
 
     // ===== 读路径 =====
 
     @Override
     public PageResult<ConversationItem> listConversations(Long userId, int page, int pageSize) {
-        Page<Conversation> result = conversationMapper.selectPage(new Page<>(page, pageSize),
-                new LambdaQueryWrapper<Conversation>()
-                        .and(w -> w.eq(Conversation::getUserAId, userId).or().eq(Conversation::getUserBId, userId))
-                        .orderByDesc(Conversation::getLastMessageAt)
-                        .orderByDesc(Conversation::getId));
+        int total = conversationMapper.countVisibleConversations(userId);
+        int offset = (page - 1) * pageSize;
+        List<Conversation> rows = total > 0 && offset < total
+                ? conversationMapper.listVisibleConversations(userId, offset, pageSize)
+                : List.of();
         // peer 一次批量组装（禁止 N+1）；查不到的（理论不会发生，系统无注销入口）返回「未知用户」，不抛 500
-        Map<Long, UserBrief> briefs = userService.findBriefs(
-                result.getRecords().stream().map(c -> peerOf(c, userId)).toList());
-        List<ConversationItem> items = result.getRecords().stream()
+        Map<Long, UserBrief> briefs = rows.isEmpty() ? Map.of()
+                : userService.findBriefs(rows.stream().map(c -> peerOf(c, userId)).toList());
+        List<ConversationItem> items = rows.stream()
                 .map(c -> toItem(c, userId, briefs))
                 .toList();
-        return new PageResult<>(items, (int) result.getTotal(), (int) result.getCurrent(), (int) result.getSize());
+        return new PageResult<>(items, total, page, pageSize);
     }
 
     @Override
     public ConversationDetail getConversation(Long userId, Long conversationId, Long beforeId, int pageSize) {
         Conversation conversation = requireConversationForParticipant(conversationId, userId);
-        // 游标分页：多取一条判断 hasMore，返回时去掉；last 的 pageSize 已在控制器层限制 1-50，无注入面
+        Long clearedBeforeId = myClearedBeforeIdOf(conversation, userId);
+        // 游标分页：多取一条判断 hasMore，返回时去掉；last 的 pageSize 已在控制器层限制 1-50，无注入面。
+        // 过滤：本人单向删（只隐藏自己一侧）+ 清屏水位以下的老历史（clearHistory 后永久不可见）。
+        // 注意两侧删除过滤必须用 or(Consumer)：无参 or() 不会改写 and(Consumer) 段自带的 AND 连接符
         List<Message> fetched = messageMapper.selectList(new LambdaQueryWrapper<Message>()
                 .eq(Message::getConversationId, conversationId)
+                .and(w -> w
+                        .and(x -> x.eq(Message::getSenderId, userId).eq(Message::getDeletedBySender, 0))
+                        .or(x -> x.eq(Message::getReceiverId, userId).eq(Message::getDeletedByReceiver, 0)))
+                .gt(clearedBeforeId != null, Message::getId, clearedBeforeId)
                 .lt(beforeId != null, Message::getId, beforeId)
                 .orderByDesc(Message::getId)
                 .last("LIMIT " + (pageSize + 1)));
@@ -111,7 +181,7 @@ public class MessageServiceImpl implements MessageService {
         return conversationMapper.sumUnread(userId);
     }
 
-    // ===== 写路径 =====
+    // ===== 写路径：发送与已读 =====
 
     @Override
     public MessageView send(Long userId, Long conversationId, String content) {
@@ -125,7 +195,7 @@ public class MessageServiceImpl implements MessageService {
             Message saved = insertMessage(conversationId, userId, peerId, ctx.content());
             conversationMapper.incrementUnread(conversationId, peerId);
             conversationMapper.updateLastMessageIfNewer(conversationId, saved.getId(), saved.getCreatedAt(),
-                    MessagePreview.of(saved.getContent()));
+                    MessagePreview.of(saved.getContent()), saved.getSenderId(), saved.getStatus());
             finishSend(ctx.sender(), saved);
             return toView(saved);
         });
@@ -144,7 +214,8 @@ public class MessageServiceImpl implements MessageService {
             Message saved = insertMessage(conversation.getId(), senderId, receiverId, ctx.content());
             conversationMapper.incrementUnread(conversation.getId(), receiverId);
             conversationMapper.updateLastMessageIfNewer(conversation.getId(), saved.getId(),
-                    saved.getCreatedAt(), MessagePreview.of(saved.getContent()));
+                    saved.getCreatedAt(), MessagePreview.of(saved.getContent()),
+                    saved.getSenderId(), saved.getStatus());
             finishSend(ctx.sender(), saved);
             return ConversationConverter.toStartResponse(conversation.getId(), toView(saved));
         });
@@ -161,14 +232,146 @@ public class MessageServiceImpl implements MessageService {
         return ConversationConverter.toReadResponse(readCount, conversationMapper.sumUnread(userId));
     }
 
+    // ===== 写路径：撤回 / 单向删除 / 隐藏会话 =====
+
+    @Override
+    public MessageView recall(Long userId, Long messageId) {
+        // 封禁/禁用账号禁止写操作；远端调用留在事务外（与 send 同口径）。禁言与拉黑不拦截撤回。
+        userService.requireActiveUser(userId);
+        Message pre = requireMessage(messageId);
+        assertParticipantAndNotDeletedForMe(pre, userId);
+        if (!pre.getSenderId().equals(userId)) {
+            // 接收方（或非发送方场景）不能撤回他人消息；本人已单向删的上面已 404
+            throw new BizException(ErrorCode.FORBIDDEN, "只能撤回自己发送的消息");
+        }
+        return transactionTemplate.execute(status -> MessageConverter.toView(doRecall(pre)));
+    }
+
+    private Message doRecall(Message pre) {
+        // 严格锁序：先锁会话行，再锁消息行（与 send / markRead / adminDelete 一致，防死锁）
+        Conversation conversation = requireConversationForParticipantForUpdate(pre.getConversationId(), pre.getSenderId());
+        Message message = messageMapper.selectByIdForUpdate(pre.getId());
+        if (message == null || isDeletedForUser(message, pre.getSenderId())) {
+            throw new BizException(ErrorCode.NOT_FOUND, "消息不存在");
+        }
+        if (Message.STATUS_DELETED.equals(message.getStatus())) {
+            throw new BizException(ErrorCode.STATE_NOT_ALLOWED, "该消息已被删除");
+        }
+        if (Message.STATUS_RECALLED.equals(message.getStatus())) {
+            throw new BizException(ErrorCode.STATE_NOT_ALLOWED, "该消息已被撤回");
+        }
+        LocalDateTime now = LocalDateTime.now(clock);
+        if (message.getCreatedAt().plusSeconds(recallWindowSeconds).isBefore(now)) {
+            // 恰好等于窗口边界（plusSeconds == now）仍允许撤回
+            throw new BizException(ErrorCode.STATE_NOT_ALLOWED, "发送超过 2 分钟的消息无法撤回");
+        }
+        boolean wasUnread = Integer.valueOf(0).equals(message.getIsRead());
+        messageMapper.markRecalled(message.getId(), now);
+        if (wasUnread) {
+            // 未读不变量：消息置已读的同时原子扣减接收者计数（GREATEST 钳制防负数）
+            conversationMapper.decrementUnread(conversation.getId(), message.getReceiverId(), 1);
+        }
+        // 共享预览：撤回的是会话最后一条时改占位文案 + last_message_status；非末条不动
+        conversationMapper.fixPreviewStatusIfLast(conversation.getId(), message.getId(),
+                RECALLED_PLACEHOLDER, Message.STATUS_RECALLED);
+        // 按侧覆写预览若恰好落在本消息上（对方此前单向删了更新一条），同样改为占位防泄漏
+        conversationMapper.fixOverridePreviewIfLast(conversation.getId(), message.getId(), RECALLED_PLACEHOLDER);
+        boolean wasLastMessage = Objects.equals(conversation.getLastMessageId(), message.getId());
+        int receiverUnread = conversationMapper.sumUnread(message.getReceiverId());
+        int senderUnread = conversationMapper.sumUnread(message.getSenderId());
+        eventPublisher.publishEvent(new DirectMessageRecalledEvent(message.getReceiverId(), message.getSenderId(),
+                message.getConversationId(), message.getId(), now, receiverUnread, senderUnread,
+                wasLastMessage, wasLastMessage ? RECALLED_PLACEHOLDER : null));
+        log.info("用户撤回私信: messageId={}, conversationId={}, senderId={}, receiverId={}",
+                message.getId(), message.getConversationId(), message.getSenderId(), message.getReceiverId());
+        // 复读返回 RECALLED 状态的最新行（toView 会置空 content）
+        return requireMessage(message.getId());
+    }
+
+    @Override
+    public MessageDeleteResponse deleteForUser(Long userId, Long messageId) {
+        userService.requireActiveUser(userId);
+        Message pre = requireMessage(messageId);
+        assertParticipantAndNotDeletedForMe(pre, userId);
+        return transactionTemplate.execute(status -> doDeleteForUser(pre, userId));
+    }
+
+    private MessageDeleteResponse doDeleteForUser(Message pre, Long userId) {
+        Conversation conversation = requireConversationForParticipantForUpdate(pre.getConversationId(), userId);
+        Message message = messageMapper.selectByIdForUpdate(pre.getId());
+        if (message == null || isDeletedForUser(message, userId)) {
+            // 并发窗口内被本人重复删除：幂等语义收敛为 404（对本人而言已不存在）
+            throw new BizException(ErrorCode.NOT_FOUND, "消息不存在");
+        }
+        LocalDateTime now = LocalDateTime.now(clock);
+        boolean iAmSender = message.getSenderId().equals(userId);
+        // 单向删除：只置本侧标记，绝不改 status/content；对方视图与取证零影响
+        if (iAmSender) {
+            messageMapper.markDeletedBySender(message.getId());
+        } else {
+            messageMapper.markDeletedByReceiver(message.getId());
+        }
+        // 未读守恒：本人未读该消息时同步标已读并扣减己方计数（对方未读不受影响）
+        boolean wasMyUnread = !iAmSender && Integer.valueOf(0).equals(message.getIsRead());
+        if (wasMyUnread) {
+            messageMapper.markMessageRead(message.getId(), now);
+            conversationMapper.decrementUnread(conversation.getId(), userId, 1);
+        }
+        // 己方局部预览刷新：仅当被删的恰是我方视图当前末条时，回退到上一条仍可见的消息
+        Long myOverrideId = myOverrideIdOf(conversation, userId);
+        Long myEffectiveLastId = myOverrideId != null ? myOverrideId : conversation.getLastMessageId();
+        if (Objects.equals(myEffectiveLastId, message.getId())) {
+            refreshMyOverridePreview(conversation, userId);
+        }
+        int conversationUnread = Math.max(unreadOf(conversation, userId) - (wasMyUnread ? 1 : 0), 0);
+        int totalUnread = conversationMapper.sumUnread(userId);
+        // 仅推送给操作者本人的角标同步帧（严禁推送给对方）
+        eventPublisher.publishEvent(new DirectMessageUnreadSyncEvent(userId, conversation.getId(), totalUnread));
+        log.info("用户单向删除私信: messageId={}, conversationId={}, userId={}, side={}",
+                message.getId(), conversation.getId(), userId, iAmSender ? "sender" : "receiver");
+        return new MessageDeleteResponse(true, conversationUnread, totalUnread);
+    }
+
+    @Override
+    public ConversationHideResponse hideConversation(Long userId, Long conversationId, boolean clearHistory) {
+        userService.requireActiveUser(userId);
+        return transactionTemplate.execute(status -> doHideConversation(userId, conversationId, clearHistory));
+    }
+
+    private ConversationHideResponse doHideConversation(Long userId, Long conversationId, boolean clearHistory) {
+        Conversation conversation = requireConversationForParticipantForUpdate(conversationId, userId);
+        // 隐藏单向生效：只置本侧 hidden，对方列表不受影响
+        conversationMapper.markHidden(conversationId, userId);
+        // 无论是否清屏都清零未读：先标已读（满足 V8 a_unread/b_unread == COUNT(is_read=0) 不变量）再清零计数
+        messageMapper.markRead(conversationId, userId);
+        conversationMapper.clearUnread(conversationId, userId);
+        if (clearHistory) {
+            // 清屏水位只进不退：GREATEST(既有水位, 当前末条) 在锁行上取值；新消息不会回退水位
+            Long lastMessageId = conversation.getLastMessageId() == null ? 0L : conversation.getLastMessageId();
+            Long existingWatermark = myClearedBeforeIdOf(conversation, userId);
+            Long watermark = Math.max(existingWatermark == null ? 0L : existingWatermark, lastMessageId);
+            conversationMapper.advanceClearedWatermark(conversationId, userId, watermark);
+            // 清屏后我方列表末条覆写为「无可见消息」占位（时间快照取共享末条时间，供前端排序语境）
+            conversationMapper.updateMyOverrideLastMessage(conversationId, userId, 0L,
+                    conversation.getLastMessageAt() == null ? conversation.getCreatedAt() : conversation.getLastMessageAt(),
+                    "");
+        }
+        int totalUnread = conversationMapper.sumUnread(userId);
+        eventPublisher.publishEvent(new DirectMessageUnreadSyncEvent(userId, conversationId, totalUnread));
+        log.info("用户隐藏会话: conversationId={}, userId={}, clearHistory={}", conversationId, userId, clearHistory);
+        return new ConversationHideResponse(true, clearHistory, totalUnread);
+    }
+
     // ===== 举报引用与管理员删除 =====
 
     @Override
     public MessageRef reportRef(Long messageId, Long reporterId) {
         Message message = requireMessage(messageId);
         boolean participant = message.getSenderId().equals(reporterId) || message.getReceiverId().equals(reporterId);
-        // 非参与者与已删除消息一律 20004：不向第三人泄漏消息存在性
-        if (!participant || Message.STATUS_DELETED.equals(message.getStatus())) {
+        // 非参与者、非 NORMAL 状态（管理员已删/发送者已撤回）与本人已单向删的消息一律 20004：
+        // 不向第三人泄漏消息存在性；撤回前的举报工单已入库，管理员仍可通过 adminRef 查证原文
+        if (!participant || !Message.STATUS_NORMAL.equals(message.getStatus())
+                || isDeletedForUser(message, reporterId)) {
             throw new BizException(ErrorCode.NOT_FOUND, "消息不存在");
         }
         return toRef(message);
@@ -192,11 +395,15 @@ public class MessageServiceImpl implements MessageService {
         if (Message.STATUS_DELETED.equals(message.getStatus())) {
             throw new BizException(ErrorCode.STATE_NOT_ALLOWED, "该消息已被删除");
         }
+        // RECALLED 消息允许管理员升级处置为 DELETED（违规消息仍可被追责，原文保留供审计）
         messageMapper.update(null, new LambdaUpdateWrapper<Message>()
                 .eq(Message::getId, messageId)
                 .set(Message::getStatus, Message.STATUS_DELETED));
-        // 若删除的是会话最后一条，同步把预览改为占位文案（否则列表泄漏已删内容）；未读数不动（口径按 is_read）
-        conversationMapper.fixPreviewIfLast(message.getConversationId(), messageId, DELETED_PLACEHOLDER);
+        // 若删除的是会话最后一条，同步把共享预览改为占位文案并记录状态（否则列表泄漏已删内容）；未读数不动（口径按 is_read）
+        conversationMapper.fixPreviewStatusIfLast(message.getConversationId(), messageId,
+                DELETED_PLACEHOLDER, Message.STATUS_DELETED);
+        // 按侧覆写预览若恰好落在本消息上，同样改为占位，防止覆写列残留已删原文
+        conversationMapper.fixOverridePreviewIfLast(message.getConversationId(), messageId, DELETED_PLACEHOLDER);
         log.info("管理员删除私信: messageId={}, conversationId={}, senderId={}, receiverId={}",
                 messageId, message.getConversationId(), message.getSenderId(), message.getReceiverId());
     }
@@ -305,6 +512,84 @@ public class MessageServiceImpl implements MessageService {
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "消息不存在"));
     }
 
+    /**
+     * 撤回 / 单向删除共用的预检：非参与者或本人已单向删一律 404「消息不存在」，
+     * 不返回 403、不提示「已删除」，防止泄漏消息存在性与本人操作痕迹。
+     */
+    private static void assertParticipantAndNotDeletedForMe(Message message, Long userId) {
+        boolean iAmSender = message.getSenderId().equals(userId);
+        boolean iAmReceiver = message.getReceiverId().equals(userId);
+        if (!iAmSender && !iAmReceiver) {
+            throw new BizException(ErrorCode.NOT_FOUND, "消息不存在");
+        }
+        if (isDeletedForUser(message, userId)) {
+            // 己方已删过：对本人而言已不存在（与列表/详情/导出口径一致）
+            throw new BizException(ErrorCode.NOT_FOUND, "消息不存在");
+        }
+    }
+
+    /** 该消息对 userId 是否已单向删除（仅参与者语境调用；非参与者恒 false，由参与者检查兜底） */
+    private static boolean isDeletedForUser(Message message, Long userId) {
+        if (message.getSenderId().equals(userId)) {
+            return Integer.valueOf(1).equals(message.getDeletedBySender());
+        }
+        if (message.getReceiverId().equals(userId)) {
+            return Integer.valueOf(1).equals(message.getDeletedByReceiver());
+        }
+        return false;
+    }
+
+    private static Long myOverrideIdOf(Conversation conversation, Long meId) {
+        return conversation.getUserAId().equals(meId)
+                ? conversation.getAOverrideLastMessageId()
+                : conversation.getBOverrideLastMessageId();
+    }
+
+    private static Long myClearedBeforeIdOf(Conversation conversation, Long meId) {
+        return conversation.getUserAId().equals(meId)
+                ? conversation.getAClearedBeforeId()
+                : conversation.getBClearedBeforeId();
+    }
+
+    /**
+     * 刷新我方局部覆写末条：查我方仍可见的最新 1 条（排除本侧单向删 + 清屏水位以下），
+     * 把它的 (id, createdAt, 按状态脱敏预览) 写入我方覆写列；一条都查不到时覆写为
+     * 0/last_message_at/空串（列表展示「暂无可见消息」）。只写我方一侧字段，对方零改动。
+     */
+    private void refreshMyOverridePreview(Conversation conversation, Long userId) {
+        Long clearedBeforeId = myClearedBeforeIdOf(conversation, userId);
+        // 与 getConversation 同口径：or(Consumer) 连接双侧删除过滤（无参 or() 会被 and(Consumer) 的
+        // 自带 AND 覆盖，导致两条分支被 AND 起来而永远查不到可见消息）
+        List<Message> visible = messageMapper.selectList(new LambdaQueryWrapper<Message>()
+                .eq(Message::getConversationId, conversation.getId())
+                .and(w -> w
+                        .and(x -> x.eq(Message::getSenderId, userId).eq(Message::getDeletedBySender, 0))
+                        .or(x -> x.eq(Message::getReceiverId, userId).eq(Message::getDeletedByReceiver, 0)))
+                .gt(clearedBeforeId != null, Message::getId, clearedBeforeId)
+                .orderByDesc(Message::getId)
+                .last("LIMIT 1"));
+        if (visible.isEmpty()) {
+            conversationMapper.updateMyOverrideLastMessage(conversation.getId(), userId, 0L,
+                    conversation.getLastMessageAt() == null ? LocalDateTime.now(clock) : conversation.getLastMessageAt(),
+                    "");
+            return;
+        }
+        Message last = visible.get(0);
+        conversationMapper.updateMyOverrideLastMessage(conversation.getId(), userId, last.getId(),
+                last.getCreatedAt(), previewByStatus(last));
+    }
+
+    /** 按消息状态给出预览文案：NORMAL 用原文摘要；RECALLED / DELETED 用占位（覆写列也绝不残留原文） */
+    private static String previewByStatus(Message message) {
+        if (Message.STATUS_RECALLED.equals(message.getStatus())) {
+            return RECALLED_PLACEHOLDER;
+        }
+        if (Message.STATUS_DELETED.equals(message.getStatus())) {
+            return DELETED_PLACEHOLDER;
+        }
+        return MessagePreview.of(message.getContent());
+    }
+
     private void requireAvailableReceiver(Long receiverId) {
         try {
             userService.requireActiveUser(receiverId);
@@ -334,10 +619,15 @@ public class MessageServiceImpl implements MessageService {
         BlockPair peerBlocksMe = new BlockPair(peerId, meId);
         BlockPair iBlockPeer = new BlockPair(meId, peerId);
         Set<BlockPair> blocked = blockService.findBlockedPairs(List.of(peerBlocksMe, iBlockPeer));
-        if (blocked.contains(peerBlocksMe)) {
+        boolean targetBlocked = blocked.contains(peerBlocksMe);
+        boolean actorBlocked = blocked.contains(iBlockPeer);
+        if (targetBlocked || actorBlocked) {
+            BlockMetrics.recordIntercepted("notification", "direct_message", targetBlocked, actorBlocked);
+        }
+        if (targetBlocked) {
             throw new BizException(ErrorCode.STATE_NOT_ALLOWED, "对方已拒收你的私信");
         }
-        if (blocked.contains(iBlockPeer)) {
+        if (actorBlocked) {
             throw new BizException(ErrorCode.STATE_NOT_ALLOWED, "你已拉黑对方，请先解除");
         }
     }
@@ -370,7 +660,7 @@ public class MessageServiceImpl implements MessageService {
     private ConversationItem toItem(Conversation conversation, Long meId, Map<Long, UserBrief> briefs) {
         Long peerId = peerOf(conversation, meId);
         UserBrief peer = briefs.getOrDefault(peerId, new UserBrief(peerId, null, "未知用户", null, null));
-        return MessageConverter.toConversationItem(conversation, peer, unreadOf(conversation, meId));
+        return MessageConverter.toConversationItem(conversation, peer, unreadOf(conversation, meId), meId);
     }
 
     private static MessageView toView(Message message) {

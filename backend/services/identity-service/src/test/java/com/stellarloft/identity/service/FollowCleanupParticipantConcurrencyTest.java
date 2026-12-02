@@ -45,8 +45,25 @@ class FollowCleanupParticipantConcurrencyTest {
         verify(cache).evictAfterCommit(99L);
     }
 
-    private static UserFollow relation(Long followerId, Long followeeId) {
-        UserFollow relation = new UserFollow();
+    @Test
+    void concurrentNewFollowDiscoveredUnderLockIsAlsoEvicted() {
+        UserFollowMapper followMapper = mock(UserFollowMapper.class);
+        UserMapper userMapper = mock(UserMapper.class);
+        UserSnapshotCache cache = mock(UserSnapshotCache.class);
+        // 初始快照为空：这条关系是在加锁前一刻由并发请求写入的
+        when(followMapper.selectList(any())).thenReturn(List.of());
+        when(followMapper.selectByUserForUpdate(10L)).thenReturn(List.of(relation(20L, 10L)));
+        when(userMapper.selectByIdForUpdate(10L)).thenReturn(activeUser(10L));
+
+        new FollowCleanupParticipant(followMapper, userMapper, cache).deleteUserData(10L);
+
+        // 20 关注了被注销用户 → following_count -1，且 20 的快照缓存必须一并驱逐
+        verify(userMapper).decrementFollowingCount(20L);
+        verify(cache).evictAfterCommit(20L);
+        verify(cache).evictAfterCommit(10L);
+    }
+
+    private static UserFollow relation(Long followerId, Long followeeId) {        UserFollow relation = new UserFollow();
         relation.setFollowerId(followerId);
         relation.setFolloweeId(followeeId);
         return relation;

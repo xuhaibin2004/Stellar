@@ -2,6 +2,7 @@ package com.stellarloft.governance.client;
 
 import com.stellarloft.common.api.PageResult;
 import com.stellarloft.common.cache.UserSnapshotCache;
+import com.stellarloft.identity.api.AdminReputationAdjustResponse;
 import com.stellarloft.identity.api.AdminUserItem;
 import com.stellarloft.identity.api.UserBrief;
 
@@ -67,17 +68,67 @@ public class CachingUserFacade implements UserFacade {
 
     @Override
     public AdminUserItem mute(Long operatorId, Long targetId, int days, String reason) {
-        return delegate.mute(operatorId, targetId, days, reason);
+        AdminUserItem item = delegate.mute(operatorId, targetId, days, reason);
+        if (targetId != null) {
+            cache.evict(targetId);
+        }
+        return item;
     }
 
     @Override
     public AdminUserItem unmute(Long operatorId, Long targetId) {
-        return delegate.unmute(operatorId, targetId);
+        AdminUserItem item = delegate.unmute(operatorId, targetId);
+        if (targetId != null) {
+            cache.evict(targetId);
+        }
+        return item;
     }
 
     /** 授权用：直连远端，不读缓存 */
     @Override
     public String roleOf(Long userId) {
         return delegate.roleOf(userId);
+    }
+
+    /** 授权用：批量查角色直连远端，不读缓存（角色必须实时，fail-closed） */
+    @Override
+    public Map<Long, String> rolesOf(Collection<Long> userIds) {
+        return delegate.rolesOf(userIds);
+    }
+
+    @Override
+    public AdminUserItem updateRole(Long operatorId, Long targetId, String role) {
+        AdminUserItem item = delegate.updateRole(operatorId, targetId, role);
+        if (targetId != null) {
+            cache.evict(targetId);
+        }
+        return item;
+    }
+
+    @Override
+    public AdminUserItem disableUser(Long operatorId, Long targetId, String reason) {
+        AdminUserItem item = delegate.disableUser(operatorId, targetId, reason);
+        if (targetId != null) {
+            cache.evict(targetId);
+        }
+        return item;
+    }
+
+    @Override
+    public AdminUserItem enableUser(Long operatorId, Long targetId) {
+        AdminUserItem item = delegate.enableUser(operatorId, targetId);
+        if (targetId != null) {
+            cache.evict(targetId);
+        }
+        return item;
+    }
+
+    @Override
+    public AdminReputationAdjustResponse adjustReputationByAdmin(Long operatorId, Long targetId, int delta, String reason) {
+        AdminReputationAdjustResponse response = delegate.adjustReputationByAdmin(operatorId, targetId, delta, reason);
+        if (targetId != null) {
+            cache.evict(targetId);
+        }
+        return response;
     }
 }

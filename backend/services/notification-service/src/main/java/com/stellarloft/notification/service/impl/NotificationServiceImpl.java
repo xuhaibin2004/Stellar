@@ -8,6 +8,7 @@ import com.stellarloft.content.event.CommentCreatedEvent;
 import com.stellarloft.content.event.CommentVotedEvent;
 import com.stellarloft.common.api.BizException;
 import com.stellarloft.common.api.ErrorCode;
+import com.stellarloft.common.metrics.BlockMetrics;
 import com.stellarloft.content.event.PostFavoritedEvent;
 import com.stellarloft.content.event.PostLikedEvent;
 import com.stellarloft.content.event.MentionEvent;
@@ -33,6 +34,7 @@ import com.stellarloft.content.event.AnswerCreatedEvent;
 import com.stellarloft.content.event.AnswerVotedEvent;
 import com.stellarloft.identity.event.AccountPunishmentLiftedEvent;
 import com.stellarloft.identity.event.BadgeAwardedEvent;
+import com.stellarloft.identity.event.UserBlockedEvent;
 import com.stellarloft.identity.api.BlockPair;
 import com.stellarloft.identity.api.UserBrief;
 import com.stellarloft.identity.event.UserFollowedEvent;
@@ -267,6 +269,46 @@ public class NotificationServiceImpl implements NotificationService {
         // 关注通知没有业务目标：去重键退化为 (接收者, 触发者, 类型)，取关再关注不重复通知
         return persist(event.followeeId(), event.followerId(), Notification.TYPE_FOLLOW_USER,
                 null, null, null, null, content, true, actor);
+    }
+
+    @Override
+    @Transactional
+    public List<Long> onUserBlocked(UserBlockedEvent event) {
+        if (event == null || event.blockerId() == null || event.blockedId() == null
+                || event.blockerId().equals(event.blockedId())) {
+            return List.of();
+        }
+        Long blockerId = event.blockerId();
+        Long blockedId = event.blockedId();
+        List<Notification> rows = notificationMapper.selectList(new LambdaQueryWrapper<Notification>()
+                .select(Notification::getRecipientId)
+                .eq(Notification::getIsRead, 0)
+                .notIn(Notification::getType, BLOCK_EXEMPT_TYPES)
+                .and(w -> w.nested(a -> a.eq(Notification::getRecipientId, blockerId)
+                                .eq(Notification::getActorId, blockedId))
+                        .or(b -> b.eq(Notification::getRecipientId, blockedId)
+                                .eq(Notification::getActorId, blockerId))));
+        if (rows == null || rows.isEmpty()) {
+            return List.of();
+        }
+        List<Long> recipientIds = rows.stream()
+                .map(Notification::getRecipientId)
+                .filter(Objects::nonNull)
+                .distinct()
+                .toList();
+        if (recipientIds.isEmpty()) {
+            return List.of();
+        }
+        int updated = notificationMapper.update(null, new LambdaUpdateWrapper<Notification>()
+                .eq(Notification::getIsRead, 0)
+                .notIn(Notification::getType, BLOCK_EXEMPT_TYPES)
+                .and(w -> w.nested(a -> a.eq(Notification::getRecipientId, blockerId)
+                                .eq(Notification::getActorId, blockedId))
+                        .or(b -> b.eq(Notification::getRecipientId, blockedId)
+                                .eq(Notification::getActorId, blockerId)))
+                .set(Notification::getIsRead, 1)
+                .set(Notification::getReadAt, LocalDateTime.now()));
+        return updated == 0 ? List.of() : recipientIds;
     }
 
     @Override
@@ -552,7 +594,11 @@ public class NotificationServiceImpl implements NotificationService {
             BlockPair actorBlocksRecipient = new BlockPair(actorId, recipientId);
             Set<BlockPair> blocked = blockService.findBlockedPairs(
                     List.of(recipientBlocksActor, actorBlocksRecipient));
-            if (blocked.contains(recipientBlocksActor) || blocked.contains(actorBlocksRecipient)) {
+            boolean recipientBlocked = blocked.contains(recipientBlocksActor);
+            boolean actorBlocked = blocked.contains(actorBlocksRecipient);
+            if (recipientBlocked || actorBlocked) {
+                BlockMetrics.recordIntercepted("notification", "notification_persist",
+                        recipientBlocked, actorBlocked);
                 log.debug("通知被拉黑过滤: type={}, recipientId={}, actorId={}", type, recipientId, actorId);
                 return null;
             }

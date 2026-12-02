@@ -80,13 +80,14 @@ class GatewayBootstrapTest {
         assertThat(environment.getProperty("spring.cloud.gateway.server.webflux.discovery.locator.enabled"))
                 .isEqualTo("false");
 
-        assertThat(gatewayProperties.getRoutes()).hasSize(7);
+        assertThat(gatewayProperties.getRoutes()).hasSize(8);
         assertThat(gatewayProperties.getRoutes()).extracting(route -> route.getId()).containsExactly(
                 "stellar-mail-route",
                 "stellar-content-favorites-route",
                 "stellar-identity-avatar-route",
                 "stellar-identity-route",
                 "stellar-governance-route",
+                "stellar-notification-sse-route",
                 "stellar-content-route",
                 "stellar-notification-route");
 

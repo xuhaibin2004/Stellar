@@ -1,5 +1,7 @@
 package com.stellarloft.governance.service;
 
+import com.stellarloft.governance.dto.BatchModerationRequest;
+import com.stellarloft.governance.dto.BatchOperationResponse;
 import com.stellarloft.governance.vo.ModerationResultResponse;
 
 /**
@@ -57,4 +59,19 @@ public interface ModerationService {
      * 写审计；不发通知（私信删除不暴露给第三方，双方只在会话里看到占位）。
      */
     void deleteMessage(Long operatorId, Long messageId, String reason);
+
+    /**
+     * 批量内容处置（治理运营轮次新增）：≤50 个内容 / 评论目标一次提交。
+     * 能力矩阵 fail-fast（ANSWER 仅 HIDE/UNHIDE/DELETE；三类 COMMENT 仅 DELETE；违例整单 10001）；
+     * 预检与执行分离、按 (targetType 组, targetId ASC) 排序；HIDE / DELETE 成功后
+     * （convergePendingReports != FALSE 时）联动收敛同目标 PENDING 举报。
+     */
+    BatchOperationResponse batchModerate(Long operatorId, BatchModerationRequest request);
+
+    /**
+     * 举报受理可选目标处置（治理运营轮次新增）：按目标类型派发 HIDE / DELETE 到对应单条处置方法。
+     * USER 目标不支持内容处置（10001）；COMMENT / MESSAGE 仅支持 DELETE；
+     * 本路径<b>不触发</b>联动收敛钩子（收敛由举报受理自己的短事务统一完成，避免把主工单提前收敛掉）。
+     */
+    void applyTargetAction(Long operatorId, String targetType, Long targetId, String action, String reason);
 }

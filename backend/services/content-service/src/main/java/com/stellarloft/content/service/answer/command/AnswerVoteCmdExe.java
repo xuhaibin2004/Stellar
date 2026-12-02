@@ -18,8 +18,7 @@ import com.stellarloft.content.listener.UserInteractionSyncEvent;
 import com.stellarloft.content.support.ContentBlockGuard;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.ApplicationEventPublisher;
-import org.springframework.dao.CannotAcquireLockException;
-import org.springframework.dao.DeadlockLoserDataAccessException;
+import com.stellarloft.content.support.DeadlockRetrySupport;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
@@ -28,7 +27,6 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.List;
 import java.util.Optional;
-import java.util.function.Supplier;
 
 /**
  * 回答投票。语义逐条对照改造前的 {@code AnswerVoteServiceImpl}：
@@ -62,7 +60,6 @@ public class AnswerVoteCmdExe {
     private final ContentBlockGuard contentBlockGuard;
 
     /** 死锁/锁等待超时的瞬态重试上限；RC 已从语义上消除大部分冲突，仅作兜底。 */
-    private static final int LOCK_MAX_ATTEMPTS = 3;
 
     public AnswerVoteCmdExe(AnswerVoteGateway answerVoteGateway,
                             AnswerService answerService,
@@ -96,7 +93,7 @@ public class AnswerVoteCmdExe {
 
         Target target = validate(answerId, userId, action);
 
-        return executeWithDeadlockRetry(() -> readCommittedTx.execute(status -> {
+        return DeadlockRetrySupport.execute(readCommittedTx, status -> {
             Optional<VoteDirection> from = action.retract()
                     ? answerVoteGateway.retract(answerId, userId, action.direction())
                     : answerVoteGateway.cast(answerId, userId, action.direction());
@@ -111,7 +108,7 @@ public class AnswerVoteCmdExe {
             publishIfUpvoted(target, answerId, userId, resulting);
             log.info("回答投票: answerId={}, userId={}, vote={}", answerId, userId, resulting.wireValue());
             return respond(answerId, resulting);
-        }));
+        });
     }
 
     // ===== 内部辅助（全私有，不得互相调用 public 方法） =====
@@ -166,17 +163,4 @@ public class AnswerVoteCmdExe {
     private record Target(AnswerRef answer, QuestionRef question) {
     }
 
-    private static <T> T executeWithDeadlockRetry(Supplier<T> action) {
-        for (int attempt = 1; attempt <= LOCK_MAX_ATTEMPTS; attempt++) {
-            try {
-                return action.get();
-            } catch (DeadlockLoserDataAccessException | CannotAcquireLockException e) {
-                if (attempt >= LOCK_MAX_ATTEMPTS) {
-                    throw e;
-                }
-                log.warn("回答投票遇到锁冲突，准备重试: attempt={}", attempt);
-            }
-        }
-        throw new IllegalStateException("unreachable");
-    }
 }

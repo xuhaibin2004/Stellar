@@ -17,7 +17,6 @@ import org.junit.jupiter.api.Test;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.SimpleTransactionStatus;
-import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.Set;
 
@@ -57,7 +56,7 @@ class InteractionServiceImplBlockGuardTest {
         when(txManager.getTransaction(any())).thenReturn(new SimpleTransactionStatus());
         service = new InteractionServiceImpl(postLikeMapper, mock(PostFavoriteMapper.class),
                 mock(FavoritePostQueryMapper.class), postService, userFacade, eventPublisher,
-                new TransactionTemplate(txManager), new ContentBlockGuard(userFacade));
+                txManager, new ContentBlockGuard(userFacade));
         when(postService.requirePublishedRef(POST_ID))
                 .thenReturn(new PostRef(POST_ID, POST_AUTHOR, "Title", false));
         when(userFacade.requireActiveUser(USER))

@@ -23,6 +23,19 @@ public enum SearchType {
         return wire;
     }
 
+    /** 内容类型（post / question / answer）：搜索过滤条件与回退计数的适用范围 */
+    public boolean isContent() {
+        return this != USER && this != TAG;
+    }
+
+    /**
+     * 是否参与「搜索按标签匹配内容」（设计文档 6.1）：只有帖子与问题有自己的标签；
+     * 回答的标签属于所属问题，若也按标签命中会出现「问题命中一次、回答再命中一次」的重复语义。
+     */
+    public boolean supportsTagMatch() {
+        return this == POST || this == QUESTION;
+    }
+
     public static SearchType fromWire(String value) {
         for (SearchType type : values()) {
             if (type.wire.equals(value)) {

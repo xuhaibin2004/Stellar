@@ -5,6 +5,8 @@ import com.stellarloft.common.api.ErrorCode;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.core.env.Environment;
+import org.springframework.core.env.Profiles;
 import org.springframework.stereotype.Component;
 
 import java.io.IOException;
@@ -19,6 +21,14 @@ import java.nio.file.StandardCopyOption;
  * 本地磁盘存储实现：${stellar.upload.dir}/{category}/{filename}。
  * 响应经 /uploads/** 只读静态映射对外访问；category 可含多级目录，
  * filename 必须是单段文件名，二者均做严格包含校验防路径穿越。
+ *
+ * <p><b>多实例防呆门禁</b>：本地磁盘只在「单机 / 本地开发」下开箱即用。只要激活了
+ * {@code cloud / prod / production / staging} 之一（与
+ * {@code com.stellarloft.security.SecurityProfiles} 的生产判定同口径），
+ * 上传根目录就必须是<b>所有副本共享的绝对路径且可写</b>，否则启动直接失败：
+ * 相对路径在容器里只会落到各自副本的临时层，多实例必然出现「A 上传、B 404」。
+ * 需要临时绕过（例如单副本的 cloud 联调）时显式设置
+ * {@code stellar.upload.allow-relative-in-cloud=true}。
  */
 @Slf4j
 @Component
@@ -27,14 +37,45 @@ public class LocalFileStorage implements FileStorage {
 
     private static final String PUBLIC_PREFIX = "/uploads/";
 
+    /** 与 SecurityProfiles 的生产 Profile 判定保持一致（common-web 不依赖 common-security） */
+    private static final Profiles PRODUCTION_LIKE =
+            Profiles.of("cloud", "prod", "production", "staging");
+
     private final Path baseDir;
 
-    public LocalFileStorage(@Value("${stellar.upload.dir}") String uploadDir) {
+    public LocalFileStorage(@Value("${stellar.upload.dir}") String uploadDir,
+                            @Value("${stellar.upload.allow-relative-in-cloud:false}")
+                            boolean allowRelativeInCloud,
+                            Environment environment) {
         Path configured = Paths.get(uploadDir);
         this.baseDir = configured.toAbsolutePath().normalize();
-        log.info("文件存储根目录: {}", baseDir);
+        boolean productionLike = environment != null && environment.acceptsProfiles(PRODUCTION_LIKE);
+        log.info("文件存储根目录: {}, productionLike={}", baseDir, productionLike);
         if (!configured.isAbsolute()) {
+            if (productionLike && !allowRelativeInCloud) {
+                // fail-fast：静默启动只会把问题推迟成线上随机 404
+                throw new IllegalStateException("stellar.upload.dir 在多实例 / 生产 Profile 下必须是"
+                        + "所有副本共享的绝对路径，当前为相对路径: " + uploadDir
+                        + "；确需临时绕过请设置 stellar.upload.allow-relative-in-cloud=true");
+            }
             log.warn("stellar.upload.dir 使用相对路径 {}；多实例部署必须改为所有副本共享的绝对路径", uploadDir);
+        }
+        if (productionLike) {
+            requireWritableDirectory(baseDir);
+        }
+    }
+
+    /** 生产 Profile 下的目录门禁：目录必须能创建且可写，否则启动失败 */
+    private static void requireWritableDirectory(Path dir) {
+        try {
+            Files.createDirectories(dir);
+        } catch (IOException e) {
+            throw new IllegalStateException("stellar.upload.dir 不可用（无法创建目录）: " + dir
+                    + "；多实例部署必须挂载所有副本共享的可写卷", e);
+        }
+        if (!Files.isDirectory(dir) || !Files.isWritable(dir)) {
+            throw new IllegalStateException("stellar.upload.dir 不可写: " + dir
+                    + "；多实例部署必须挂载所有副本共享的可写卷");
         }
     }
 

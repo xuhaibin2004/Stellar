@@ -39,7 +39,10 @@ public class OutboxRetentionCleaner {
         int failed = drain("outbox:" + producer + ":FAILED",
                 limit -> outboxMapper.deleteFailedBefore(producer,
                         now.minusDays(properties.getInboxRetentionDays()), limit));
-        return sent + failed;
+        int skipped = drain("outbox:" + producer + ":SKIPPED",
+                limit -> outboxMapper.deleteSkippedBefore(producer,
+                        now.minusDays(properties.getRetentionDays()), limit));
+        return sent + failed + skipped;
     }
 
     /**

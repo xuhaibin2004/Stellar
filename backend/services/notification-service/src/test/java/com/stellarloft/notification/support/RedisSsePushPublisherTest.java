@@ -49,4 +49,26 @@ class RedisSsePushPublisherTest {
                 .contains("\"event\":\"disconnect\"")
                 .contains("\"jsonPayload\":null");
     }
+
+    @Test
+    void broadcastPublishesSiteWideFrameWithoutRecipient() {
+        publisher.publishBroadcast("announcement_popup", "{\"announcementId\":1}");
+
+        ArgumentCaptor<String> message = ArgumentCaptor.forClass(String.class);
+        verify(redis).convertAndSend(eq(RedisSsePushPublisher.CHANNEL), message.capture());
+        assertThat(message.getValue())
+                .contains("\"recipientId\":null")
+                .contains("\"broadcast\":true")
+                .contains("\"event\":\"announcement_popup\"");
+    }
+
+    @Test
+    void broadcastFailureThrowsSoInternalRpcCanBeRetried() {
+        doThrow(new RuntimeException("redis connection refused"))
+                .when(redis).convertAndSend(anyString(), anyString());
+
+        assertThatThrownBy(() -> publisher.publishBroadcast("announcement_popup", "{}"))
+                .isInstanceOf(BizException.class)
+                .satisfies(e -> assertThat(((BizException) e).getErrorCode()).isEqualTo(ErrorCode.INTERNAL_ERROR));
+    }
 }

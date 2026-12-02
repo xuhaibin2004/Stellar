@@ -3,11 +3,13 @@ package com.stellarloft.identity.service;
 import com.stellarloft.common.util.AccountMask;
 import com.stellarloft.identity.converter.LoginAuditConverter;
 import com.stellarloft.identity.map.LoginAuditMapper;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
+import java.time.Clock;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 
 /**
  * 登录审计记录器。
@@ -22,7 +24,6 @@ import java.time.LocalDateTime;
  */
 @Slf4j
 @Component
-@RequiredArgsConstructor
 public class LoginAuditRecorder {
 
     public static final String SUCCESS = "SUCCESS";
@@ -32,6 +33,17 @@ public class LoginAuditRecorder {
     public static final String RATE_LIMITED = "RATE_LIMITED";
 
     private final LoginAuditMapper loginAuditMapper;
+    private final Clock clock;
+
+    @Autowired
+    public LoginAuditRecorder(LoginAuditMapper loginAuditMapper) {
+        this(loginAuditMapper, Clock.system(ZoneId.of("Asia/Shanghai")));
+    }
+
+    LoginAuditRecorder(LoginAuditMapper loginAuditMapper, Clock clock) {
+        this.loginAuditMapper = loginAuditMapper;
+        this.clock = clock;
+    }
 
     /**
      * 记录一条登录审计。
@@ -53,7 +65,7 @@ public class LoginAuditRecorder {
                     reason,
                     clientIp == null || clientIp.isBlank() ? "unknown" : clientIp,
                     userAgent,
-                    LocalDateTime.now()));
+                    LocalDateTime.now(clock)));
         } catch (RuntimeException e) {
             // 不打印账号 / IP / 堆栈消息里的 SQL 参数，只留结果与异常类型
             log.warn("登录审计写入失败（不影响登录）: result={}, reason={}, err={}",

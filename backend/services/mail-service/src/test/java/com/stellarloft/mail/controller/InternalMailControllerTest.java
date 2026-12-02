@@ -4,15 +4,19 @@ import com.stellarloft.common.api.ApiResponse;
 import com.stellarloft.common.api.BizException;
 import com.stellarloft.mail.api.AccountNoticeMailRequest;
 import com.stellarloft.mail.api.AccountTokenMailRequest;
+import com.stellarloft.mail.api.InternalDigestMailTriggerRequest;
 import com.stellarloft.mail.api.MailEnqueueResult;
 import com.stellarloft.mail.api.RegistrationCodeMailRequest;
+import com.stellarloft.mail.dto.DigestMailTrigger;
 import com.stellarloft.mail.service.AccountMailService;
 import com.stellarloft.mail.service.EmailNotificationService;
 import com.stellarloft.mail.service.EmailSuppressionService;
 import com.stellarloft.mail.service.MailAccountCleanupService;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 import java.time.LocalDateTime;
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -26,8 +30,9 @@ import static org.mockito.Mockito.when;
 class InternalMailControllerTest {
 
     private final AccountMailService accountMailService = mock(AccountMailService.class);
+    private final EmailNotificationService emailNotificationService = mock(EmailNotificationService.class);
     private final InternalMailController controller = new InternalMailController(accountMailService,
-            mock(EmailNotificationService.class), mock(MailAccountCleanupService.class),
+            emailNotificationService, mock(MailAccountCleanupService.class),
             mock(EmailSuppressionService.class));
     private static final LocalDateTime NOW = LocalDateTime.of(2026, 11, 26, 12, 0);
 
@@ -114,5 +119,27 @@ class InternalMailControllerTest {
                 .isInstanceOf(BizException.class);
 
         verifyNoInteractions(accountMailService);
+    }
+
+    @Test
+    void digestEndpointPassesGroupLinkPathsThroughToService() {
+        InternalDigestMailTriggerRequest request = new InternalDigestMailTriggerRequest(
+                7L, 12L, 34L, "每日", NOW.minusDays(1), NOW, 7, 4, 3,
+                List.of(new InternalDigestMailTriggerRequest.GroupItem(
+                                "评论与回复", 3, "有人评论了你的回答", "/questions/22?answerComment=44#answer-33"),
+                        new InternalDigestMailTriggerRequest.GroupItem("举报结果", 1, null, "/reports/mine")));
+
+        ApiResponse<Void> response = controller.enqueueDigest(request);
+
+        assertThat(response.code()).isZero();
+        ArgumentCaptor<DigestMailTrigger> captor = ArgumentCaptor.forClass(DigestMailTrigger.class);
+        verify(emailNotificationService).enqueueDigest(captor.capture());
+        DigestMailTrigger trigger = captor.getValue();
+        assertThat(trigger.digestId()).isEqualTo(12L);
+        assertThat(trigger.groups()).hasSize(2);
+        assertThat(trigger.groups().get(0).label()).isEqualTo("评论与回复");
+        assertThat(trigger.groups().get(0).linkPath()).isEqualTo("/questions/22?answerComment=44#answer-33");
+        assertThat(trigger.groups().get(1).sampleContent()).isNull();
+        assertThat(trigger.groups().get(1).linkPath()).isEqualTo("/reports/mine");
     }
 }

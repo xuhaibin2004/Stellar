@@ -1,5 +1,7 @@
 package com.stellarloft.content.config;
 
+import com.stellarloft.common.redis.LeaseLock;
+
 import com.stellarloft.content.map.PostMapper;
 import com.stellarloft.content.map.QuestionMapper;
 import com.stellarloft.content.map.PostViewMapper;
@@ -33,8 +35,9 @@ public class ViewBufferingConfig {
                                      QuestionViewMapper questionViewMapper,
                                      ViewReceiptMapper viewReceiptMapper,
                                      PlatformTransactionManager transactionManager,
-                                     MeterRegistry meterRegistry) {
+                                     MeterRegistry meterRegistry,
+                                     LeaseLock<?> leaseLock) {
         return new ViewFlushJob(viewCounter, viewDailyBuffer, postMapper, questionMapper,
-                postViewMapper, questionViewMapper, viewReceiptMapper, transactionManager, meterRegistry);
+                postViewMapper, questionViewMapper, viewReceiptMapper, transactionManager, meterRegistry, leaseLock);
     }
 }

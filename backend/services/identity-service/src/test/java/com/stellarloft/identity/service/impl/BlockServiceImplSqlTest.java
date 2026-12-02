@@ -5,6 +5,7 @@ import com.baomidou.mybatisplus.core.config.GlobalConfig;
 import com.baomidou.mybatisplus.core.incrementer.DefaultIdentifierGenerator;
 import com.baomidou.mybatisplus.core.toolkit.GlobalConfigUtils;
 import com.stellarloft.common.cache.UserSnapshotCache;
+import com.stellarloft.identity.cache.BlockCache;
 import com.stellarloft.identity.entity.UserFollow;
 import com.stellarloft.identity.map.UserBlockMapper;
 import com.stellarloft.identity.map.UserFollowMapper;
@@ -18,6 +19,7 @@ import org.apache.ibatis.transaction.jdbc.JdbcTransactionFactory;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.context.ApplicationEventPublisher;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
@@ -48,6 +50,7 @@ class BlockServiceImplSqlTest {
     private SqlSession session;
     private UserFollowMapper userFollowMapper;
     private UserSnapshotCache snapshotCache;
+    private BlockCache blockCache;
     private BlockServiceImpl service;
 
     @BeforeEach
@@ -74,8 +77,10 @@ class BlockServiceImplSqlTest {
 
         userFollowMapper = session.getMapper(UserFollowMapper.class);
         snapshotCache = mock(UserSnapshotCache.class);
+        blockCache = mock(BlockCache.class);
         service = new BlockServiceImpl(session.getMapper(UserBlockMapper.class), userFollowMapper,
-                session.getMapper(UserMapper.class), snapshotCache);
+                session.getMapper(UserMapper.class), snapshotCache, blockCache, mock(BlockPrimaryReader.class),
+                mock(ApplicationEventPublisher.class));
     }
 
     @AfterEach

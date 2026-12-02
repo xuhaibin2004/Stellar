@@ -5,6 +5,7 @@ import com.stellarloft.common.api.BizException;
 import com.stellarloft.common.api.ErrorCode;
 import com.stellarloft.common.api.PageResult;
 import com.stellarloft.common.outbox.InboxGuard;
+import com.stellarloft.identity.api.AdminReputationAdjustResponse;
 import com.stellarloft.identity.api.AdminUserItem;
 import com.stellarloft.identity.api.AuthorSnapshot;
 import com.stellarloft.identity.api.BlockPair;
@@ -19,6 +20,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -46,6 +48,13 @@ import java.util.Set;
 @RequiredArgsConstructor
 public class InternalUserController {
 
+    /** 单次批量校验屏蔽关系的上限（防止超长 OR 链与请求体膨胀） */
+    static final int MAX_BLOCK_PAIRS_PER_REQUEST = 500;
+    /** 双向屏蔽关系列表的单次返回上限 */
+    static final int MAX_BLOCK_RELATION_LIMIT = 1000;
+    /** 批量查角色的单次上限（治理批量审核 / 批量处置预检，防止请求体膨胀） */
+    static final int MAX_ROLE_IDS_PER_REQUEST = 500;
+
     private final UserService userService;
     private final BlockService blockService;
     private final InboxGuard inboxGuard;
@@ -60,7 +69,20 @@ public class InternalUserController {
     @Operation(summary = "批量校验拉黑关系（一次查询）")
     @PostMapping("/blocks/batch")
     public ApiResponse<Set<BlockPair>> findBlockedPairs(@RequestBody Collection<BlockPair> pairs) {
+        if (pairs != null && pairs.size() > MAX_BLOCK_PAIRS_PER_REQUEST) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED,
+                    "单次最多校验 " + MAX_BLOCK_PAIRS_PER_REQUEST + " 对屏蔽关系");
+        }
         return ApiResponse.ok(blockService.findBlockedPairs(pairs));
+    }
+
+    @Operation(summary = "双向屏蔽关系 ID（合并 out / in，供读路径过滤）")
+    @GetMapping("/{userId}/block-relations")
+    public ApiResponse<List<Long>> listBlockedRelationIds(
+            @PathVariable Long userId,
+            @RequestParam(name = "limit", defaultValue = "1000") int limit) {
+        int clamped = Math.max(1, Math.min(MAX_BLOCK_RELATION_LIMIT, limit));
+        return ApiResponse.ok(blockService.listBlockedRelationIds(userId, clamped));
     }
 
     @Operation(summary = "取作者摘要（要求 ACTIVE）")
@@ -104,6 +126,15 @@ public class InternalUserController {
     @PostMapping("/briefs")
     public ApiResponse<Map<Long, UserBrief>> findBriefs(@RequestBody Collection<Long> ids) {
         return ApiResponse.ok(userService.findBriefs(ids));
+    }
+
+    @Operation(summary = "批量查角色", description = "治理批量审核 / 批量处置预检专用 fail-closed 查询；已注销 / 不存在的 id 不在结果中")
+    @PostMapping("/roles")
+    public ApiResponse<Map<Long, String>> rolesOf(@RequestBody Collection<Long> userIds) {
+        if (userIds == null || userIds.isEmpty() || userIds.size() > MAX_ROLE_IDS_PER_REQUEST) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED, "单次最多查询 500 个用户角色");
+        }
+        return ApiResponse.ok(userService.rolesOf(userIds));
     }
 
     @Operation(summary = "批量把用户名解析为存活用户 ID")
@@ -232,6 +263,47 @@ public class InternalUserController {
                                              @RequestHeader(value = "X-Event-Id", required = false) String eventId) {
         return ApiResponse.ok(inboxGuard.execute("identity", eventId,
                 () -> userService.unmute(operatorId, userId)));
+    }
+
+    @Operation(summary = "角色升降（治理域代理，identity 复核操作者 ADMIN；变更即吊销全部令牌）")
+    @PutMapping("/{userId}/role")
+    public ApiResponse<AdminUserItem> updateRole(@PathVariable Long userId,
+                                                 @RequestParam Long operatorId,
+                                                 @RequestParam String role,
+                                                 @RequestHeader(value = "X-Event-Id", required = false) String eventId) {
+        return ApiResponse.ok(inboxGuard.execute("identity", eventId,
+                () -> userService.updateRole(operatorId, userId, role)));
+    }
+
+    @Operation(summary = "停用账号（治理域代理；DISABLED 不携带任何处罚到期时间）")
+    @PostMapping("/{userId}/disable")
+    public ApiResponse<AdminUserItem> disableUser(@PathVariable Long userId,
+                                                  @RequestParam Long operatorId,
+                                                  @RequestParam String reason,
+                                                  @RequestHeader(value = "X-Event-Id", required = false) String eventId) {
+        return ApiResponse.ok(inboxGuard.execute("identity", eventId,
+                () -> userService.disableUser(operatorId, userId, reason)));
+    }
+
+    @Operation(summary = "启用账号（治理域代理；BANNED 严禁经此路径恢复）")
+    @PostMapping("/{userId}/enable")
+    public ApiResponse<AdminUserItem> enableUser(@PathVariable Long userId,
+                                                 @RequestParam Long operatorId,
+                                                 @RequestHeader(value = "X-Event-Id", required = false) String eventId) {
+        return ApiResponse.ok(inboxGuard.execute("identity", eventId,
+                () -> userService.enableUser(operatorId, userId)));
+    }
+
+    @Operation(summary = "管理员人工调分（治理域代理；与按 action 的系统调分分路径）")
+    @PostMapping("/{userId}/reputation/admin")
+    public ApiResponse<AdminReputationAdjustResponse> adjustReputationByAdmin(
+            @PathVariable Long userId,
+            @RequestParam Long operatorId,
+            @RequestParam Integer delta,
+            @RequestParam String reason,
+            @RequestHeader(value = "X-Event-Id", required = false) String eventId) {
+        return ApiResponse.ok(inboxGuard.execute("identity", eventId,
+                () -> userService.adjustReputationByAdmin(operatorId, userId, delta, reason)));
     }
 
     /** 枚举名非法属于调用方参数错误，翻译成 10001 而不是 500 */

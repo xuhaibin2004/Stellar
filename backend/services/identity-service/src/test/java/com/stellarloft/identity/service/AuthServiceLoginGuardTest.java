@@ -4,6 +4,7 @@ import com.stellarloft.common.api.BizException;
 import com.stellarloft.common.api.ErrorCode;
 import com.stellarloft.identity.api.TwoFactorService;
 import com.stellarloft.identity.dto.LoginRequest;
+import com.stellarloft.identity.domain.service.SensitiveContentGuard;
 import com.stellarloft.identity.entity.User;
 import com.stellarloft.identity.support.InMemoryLoginRateLimiter;
 import com.stellarloft.identity.support.LoginRateLimiter;
@@ -79,7 +80,8 @@ class AuthServiceLoginGuardTest {
         authService = new AuthService(userService, userTokenService, passwordEncoder, jwtTokenProvider,
                 jwtProperties, tokenService, loginRateLimiter, twoFactorService, revocationStore, auditRecorder,
                 mock(RegistrationService.class),
-                new TransactionTemplate(mock(PlatformTransactionManager.class)));
+                new TransactionTemplate(mock(PlatformTransactionManager.class)),
+                mock(SensitiveContentGuard.class));
     }
 
     private static LoginRequest request(String account, String password) {
@@ -137,7 +139,8 @@ class AuthServiceLoginGuardTest {
                 jwtTokenProvider, jwtProperties, tokenService, realLimiter, twoFactorService,
                 revocationStore, auditRecorder,
                 mock(RegistrationService.class),
-                new TransactionTemplate(mock(PlatformTransactionManager.class)));
+                new TransactionTemplate(mock(PlatformTransactionManager.class)),
+                mock(SensitiveContentGuard.class));
         when(userService.findByUsername(anyString())).thenReturn(Optional.of(user(7L)));
         when(passwordEncoder.matches(anyString(), anyString())).thenAnswer(inv -> {
             Thread.sleep(20L);
@@ -257,7 +260,8 @@ class AuthServiceLoginGuardTest {
         new AuthService(userService, userTokenService, freshEncoder, jwtTokenProvider, jwtProperties,
                 tokenService, loginRateLimiter, twoFactorService, revocationStore, auditRecorder,
                 mock(RegistrationService.class),
-                new TransactionTemplate(mock(PlatformTransactionManager.class)));
+                new TransactionTemplate(mock(PlatformTransactionManager.class)),
+                mock(SensitiveContentGuard.class));
 
         verify(freshEncoder, times(1)).encode(anyString());
     }

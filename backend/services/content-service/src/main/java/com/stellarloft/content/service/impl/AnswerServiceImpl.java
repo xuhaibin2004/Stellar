@@ -304,12 +304,29 @@ public class AnswerServiceImpl implements AnswerService {
         }
         // 拉黑守卫：事务外。避免「互黑却强制颁发 15 声望 + FIRST_ACCEPTED 徽章」的矛盾状态
         contentBlockGuard.assertNotBlocked(operatorId, pre.getAuthorId());
+        userService.requireActiveUser(pre.getAuthorId());
         Long questionId = pre.getQuestionId();
 
-        executeWithDeadlockRetry(() -> transactionTemplate.execute(status -> {
+        Answer accepted = executeWithDeadlockRetry(() -> transactionTemplate.execute(status -> {
             // 锁顺序铁律（ERR-01）：先锁板块，再锁问题主行，串行化同问题下所有采纳/切换/删帖
-            Question question = lockQuestionWithBoard(questionId).question();
-            Answer answer = requireAnswerRow(answerId);
+            LockedQuestion locked = lockQuestionWithBoard(questionId);
+            Question question = locked.question();
+            locked.board().requireActive();
+            Long previousAcceptedId = question.getAcceptedAnswerId();
+            Answer answer;
+            Answer previous = null;
+            if (previousAcceptedId != null && previousAcceptedId < answerId) {
+                previous = answerMapper.selectByIdForUpdate(previousAcceptedId);
+                answer = requireAnswerForUpdate(answerId);
+            } else {
+                answer = requireAnswerForUpdate(answerId);
+                if (previousAcceptedId != null && !previousAcceptedId.equals(answerId)) {
+                    previous = answerMapper.selectByIdForUpdate(previousAcceptedId);
+                }
+            }
+            if (!pre.getAuthorId().equals(answer.getAuthorId()) || !questionId.equals(answer.getQuestionId())) {
+                throw new BizException(ErrorCode.STATE_NOT_ALLOWED, "回答状态已变化，请重试");
+            }
             assertAcceptableStatus(answer);
             if (!Question.STATUS_PUBLISHED.equals(question.getStatus())) {
                 throw new BizException(ErrorCode.NOT_FOUND, "问题不存在");
@@ -319,13 +336,11 @@ public class AnswerServiceImpl implements AnswerService {
             }
             // 持锁状态下二次幂等判断：已采纳就是这条 → 直接返回，不重复加热度、声望或通知
             if (answerId.equals(question.getAcceptedAnswerId())) {
-                return null;
+                return answer;
             }
 
             List<UserInteractionSyncEvent.Command> syncCommands = new ArrayList<>(3);
-            Long previousAcceptedId = question.getAcceptedAnswerId();
             if (previousAcceptedId != null) {
-                Answer previous = answerMapper.selectById(previousAcceptedId);
                 answerMapper.setAccepted(previousAcceptedId, 0);
                 questionMapper.adjustHotScore(question.getId(), -QuestionHotScore.ACCEPT_WEIGHT);
                 if (previous != null) {
@@ -351,9 +366,10 @@ public class AnswerServiceImpl implements AnswerService {
 
             log.info("回答采纳: answerId={}, questionId={}, operatorId={}, previousAcceptedId={}",
                     answerId, question.getId(), operatorId, previousAcceptedId);
-            return null;
+            answer.setIsAccepted(1);
+            return answer;
         }));
-        return toViewForViewer(requireAnswer(answerId), operatorId);
+        return toViewForViewer(accepted, operatorId);
     }
 
     @Override
@@ -367,9 +383,13 @@ public class AnswerServiceImpl implements AnswerService {
         // 问题不可见 → 回答列表同样 404（潜规则：问题不可见则回答不可见）
         questionService.requirePublishedRef(questionId, viewerId);
 
+        List<Long> blockedIds = viewerId == null ? List.of() : userService.listBlockedRelationIds(viewerId);
         QueryWrapper<Answer> wrapper = new QueryWrapper<>();
         wrapper.eq("question_id", questionId);
         applyPublicAuthorVisibility(wrapper, viewerId);
+        if (!blockedIds.isEmpty()) {
+            wrapper.notIn("author_id", blockedIds);
+        }
         if (viewerId != null) {
             // PUBLISHED + 查看者本人的待审/未通过回答（作者自己看得到，带状态与 reviewNote）；
             // 隐藏对作者同样不可见，不在本人可见范围内

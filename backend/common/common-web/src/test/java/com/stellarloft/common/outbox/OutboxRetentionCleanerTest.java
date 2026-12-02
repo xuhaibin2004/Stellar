@@ -38,6 +38,13 @@ class OutboxRetentionCleanerTest {
     }
 
     @Test
+    void drainsSkippedInBatches() {
+        when(outboxMapper.deleteSkippedBefore("content", NOW.minusDays(7), 500)).thenReturn(500, 7);
+        assertThat(cleaner.cleanupOutbox("content", NOW)).isEqualTo(507);
+        verify(outboxMapper, times(2)).deleteSkippedBefore("content", NOW.minusDays(7), 500);
+    }
+
+    @Test
     void stopsAtBatchCeilingWhenBacklogExceedsOneRun() {
         when(outboxMapper.deleteSentBefore(eq("content"), any(), anyInt())).thenReturn(500);
         when(outboxMapper.deleteFailedBefore(eq("content"), any(), anyInt())).thenReturn(0);

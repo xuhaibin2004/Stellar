@@ -46,7 +46,8 @@ public class NotificationMailFeignClient implements NotificationMailClient {
             return;
         }
         List<InternalDigestMailTriggerRequest.GroupItem> groups = trigger.groups().stream()
-                .map(g -> new InternalDigestMailTriggerRequest.GroupItem(g.label(), g.count(), g.sampleContent()))
+                .map(g -> new InternalDigestMailTriggerRequest.GroupItem(
+                        g.label(), g.count(), g.sampleContent(), g.linkPath()))
                 .toList();
         InternalDigestMailTriggerRequest request = new InternalDigestMailTriggerRequest(
                 trigger.recipientId(),

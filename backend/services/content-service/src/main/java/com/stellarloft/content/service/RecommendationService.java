@@ -17,6 +17,11 @@ public interface RecommendationService {
     /** 推荐帖子流：viewerId 为 null 时抛 10003（Security 层已先拦，这里是第二道）。 */
     PageResult<RecommendedPostResponse> recommendedPosts(Long viewerId, int page, int pageSize);
 
-    /** 相关推荐：源帖不存在 / 非 PUBLISHED 时抛 20004；无候选返回空列表。 */
-    List<RelatedPostResponse> relatedPosts(Long postId, int limit);
+    /** 相关推荐（游客）：源帖不存在 / 非 PUBLISHED 时抛 20004；无候选返回空列表。 */
+    default List<RelatedPostResponse> relatedPosts(Long postId, int limit) {
+        return relatedPosts(postId, limit, null);
+    }
+
+    /** 相关推荐：{@code viewerId} 非空时过滤双向拉黑关系；源帖不可用时抛 20004。 */
+    List<RelatedPostResponse> relatedPosts(Long postId, int limit, Long viewerId);
 }

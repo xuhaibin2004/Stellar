@@ -68,41 +68,54 @@ public interface OutboxMapper {
             """)
     OutboxMessage selectById(@Param("id") Long id);
 
+    /**
+     * 投递成功回写。
+     *
+     * <p><b>必须带乐观围栏</b> {@code status = 'SENDING' AND claim_id = #{claimId}}：
+     * 慢投递期间行可能已被 {@link #recoverStuck} 回收并被实例 B 重新认领，
+     * 只有仍持有本次认领的实例才能改终态。返回 0 = 租约已丢失，调用方不得计入投递成功。
+     */
     @Update("""
             UPDATE t_event_outbox
             SET status = 'SENT', claim_id = NULL, last_error = NULL,
                 sent_at = #{now}, updated_at = #{now}
-            WHERE id = #{id}
+            WHERE id = #{id} AND status = 'SENDING' AND claim_id = #{claimId}
             """)
-    int markSent(@Param("id") Long id, @Param("now") LocalDateTime now);
+    int markSent(@Param("id") Long id, @Param("claimId") String claimId, @Param("now") LocalDateTime now);
 
+    /** 跳过回写；围栏同 {@link #markSent}，返回 0 = 租约已丢失。 */
     @Update("""
             UPDATE t_event_outbox
             SET status = 'SKIPPED', claim_id = NULL, last_error = #{reason},
                 updated_at = #{now}
-            WHERE id = #{id}
+            WHERE id = #{id} AND status = 'SENDING' AND claim_id = #{claimId}
             """)
     int markSkipped(@Param("id") Long id,
+                    @Param("claimId") String claimId,
                     @Param("reason") String reason,
                     @Param("now") LocalDateTime now);
 
+    /** 永久失败回写；围栏同 {@link #markSent}，返回 0 = 租约已丢失。 */
     @Update("""
             UPDATE t_event_outbox
             SET status = 'FAILED', claim_id = NULL, last_error = #{error},
                 updated_at = #{now}
-            WHERE id = #{id}
+            WHERE id = #{id} AND status = 'SENDING' AND claim_id = #{claimId}
             """)
     int markFailed(@Param("id") Long id,
+                   @Param("claimId") String claimId,
                    @Param("error") String error,
                    @Param("now") LocalDateTime now);
 
+    /** 退避重试回写；围栏同 {@link #markSent}，返回 0 = 租约已丢失。 */
     @Update("""
             UPDATE t_event_outbox
             SET status = 'PENDING', claim_id = NULL, attempts = #{attempts},
                 next_retry_at = #{nextRetryAt}, last_error = #{error}, updated_at = #{now}
-            WHERE id = #{id}
+            WHERE id = #{id} AND status = 'SENDING' AND claim_id = #{claimId}
             """)
     int markRetry(@Param("id") Long id,
+                  @Param("claimId") String claimId,
                   @Param("attempts") int attempts,
                   @Param("nextRetryAt") LocalDateTime nextRetryAt,
                   @Param("error") String error,
@@ -141,6 +154,34 @@ public interface OutboxMapper {
             """)
     int deleteFailedBefore(@Param("producer") String producer, @Param("cutoff") LocalDateTime cutoff,
                            @Param("limit") int limit);
+
+    @Delete("""
+            DELETE FROM t_event_outbox
+            WHERE producer = #{producer} AND status = 'SKIPPED' AND updated_at < #{cutoff}
+            LIMIT #{limit}
+            """)
+    int deleteSkippedBefore(@Param("producer") String producer, @Param("cutoff") LocalDateTime cutoff,
+                            @Param("limit") int limit);
+
+    @Select("""
+            SELECT id, event_id AS eventId, producer, topic, event_type AS eventType,
+                   aggregate_key AS aggregateKey, payload, status, attempts,
+                   next_retry_at AS nextRetryAt, claim_id AS claimId, last_error AS lastError,
+                   created_at AS createdAt, updated_at AS updatedAt, sent_at AS sentAt
+            FROM t_event_outbox
+            WHERE producer = #{producer} AND status = 'FAILED'
+            ORDER BY updated_at, id LIMIT #{limit} OFFSET #{offset}
+            """)
+    List<OutboxMessage> selectFailed(@Param("producer") String producer,
+                                     @Param("limit") int limit, @Param("offset") int offset);
+
+    @Update("""
+            UPDATE t_event_outbox SET status = 'PENDING', attempts = 0, next_retry_at = #{now},
+              claim_id = NULL, last_error = NULL, updated_at = #{now}
+            WHERE id = #{id} AND producer = #{producer} AND status = 'FAILED'
+            """)
+    int replayFailed(@Param("id") Long id, @Param("producer") String producer,
+                     @Param("now") LocalDateTime now);
 
     @Select("""
             SELECT COUNT(*) FROM t_event_outbox

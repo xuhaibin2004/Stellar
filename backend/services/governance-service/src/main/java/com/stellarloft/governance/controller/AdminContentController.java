@@ -1,11 +1,14 @@
 package com.stellarloft.governance.controller;
 
 import com.stellarloft.common.api.ApiResponse;
+import com.stellarloft.governance.dto.BatchModerationRequest;
+import com.stellarloft.governance.dto.BatchOperationResponse;
 import com.stellarloft.governance.vo.ModerationResultResponse;
 import com.stellarloft.governance.service.ModerationService;
 import com.stellarloft.security.AuthPrincipal;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
 import lombok.RequiredArgsConstructor;
@@ -16,6 +19,7 @@ import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -24,7 +28,7 @@ import org.springframework.web.bind.annotation.RestController;
  * 后台内容管理：各类处置（MODERATOR / ADMIN）。
  * 列表端点已迁至 {@code content.admin.AdminContentListController}（同 @Tag 自动合并分组）。
  */
-@Tag(name = "治理-后台内容", description = "内容列表 / 置顶 / 加精 / 隐藏 / 锁定 / 删除")
+@Tag(name = "治理-后台内容", description = "内容列表 / 置顶 / 加精 / 隐藏 / 锁定 / 删除 / 批量处置")
 @Validated
 @RestController
 @RequestMapping("/api/admin")
@@ -238,5 +242,22 @@ public class AdminContentController {
                                                       @AuthenticationPrincipal AuthPrincipal currentUser) {
         moderationService.deleteQuestionComment(currentUser.userId(), id, reason);
         return ResponseEntity.noContent().build();
+    }
+
+    // ===== 批量处置（治理运营轮次新增） =====
+
+    /**
+     * 批量内容处置。路径是治理服务的精确端点：网关 order 4 以 {@code /api/admin/content/batch}
+     * 精确路径先行（先于内容服务 order 5 的 {@code /api/admin/content/**} 列表路由），勿改归属。
+     * 权限沿用类级 {@code @PreAuthorize}（与 {@code AdminReportController#batchResolve} 同口径）。
+     */
+    @Operation(summary = "批量内容处置",
+            description = "≤50 个目标一次提交；能力矩阵 fail-fast（ANSWER 仅 HIDE/UNHIDE/DELETE，三类 COMMENT 仅 DELETE）；"
+                    + "逐项返回 RESOLVED / CONVERGED / CONFLICT / FAILED")
+    @PostMapping("/content/batch")
+    public ApiResponse<BatchOperationResponse> batchModerate(
+            @Valid @RequestBody BatchModerationRequest request,
+            @AuthenticationPrincipal AuthPrincipal currentUser) {
+        return ApiResponse.ok(moderationService.batchModerate(currentUser.userId(), request));
     }
 }

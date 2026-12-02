@@ -34,6 +34,10 @@ public class OutboxWriter {
     /** 使用调用方指定的事件 ID，便于投递重试与下游幂等键保持一致。 */
     public String append(String producer, String topic, String eventType,
                          String aggregateKey, Object payload, String eventId) {
+        if (!StringUtils.hasText(producer) || !StringUtils.hasText(topic)
+                || !StringUtils.hasText(eventType) || !StringUtils.hasText(aggregateKey)) {
+            throw new IllegalArgumentException("Outbox producer、topic、eventType 和 aggregateKey 均不能为空");
+        }
         if (!StringUtils.hasText(eventId)) {
             throw new IllegalArgumentException("Outbox eventId 不能为空");
         }

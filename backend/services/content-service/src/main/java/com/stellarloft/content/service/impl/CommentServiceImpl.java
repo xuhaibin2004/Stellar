@@ -109,6 +109,7 @@ public class CommentServiceImpl implements CommentService {
         var level = userService.levelOf(authorId);
         String content = normalizeContent(request.content());
         sensitiveWordChecker.assertClean(content);
+        contentQuotaService.checkAvailable(authorId, level, QuotaType.COMMENT);
         commentRateLimiter.tryAcquire(authorId);
 
         record CreatedComment(Comment saved, Long parentAuthorId) {
@@ -169,11 +170,15 @@ public class CommentServiceImpl implements CommentService {
                                                     String sort, Long viewerId) {
         // 已删除/草稿帖子的评论列表同样 404（潜规则：帖子不可见则评论不可见）
         postService.requirePublishedRef(postId);
+        List<Long> blockedIds = viewerId == null ? List.of() : userService.listBlockedRelationIds(viewerId);
 
         // 得分列是计算表达式 (upvote_count - downvote_count)，QueryWrapper 字符串列原样拼接不转义，括号写全
         QueryWrapper<Comment> wrapper = new QueryWrapper<>();
         wrapper.eq("post_id", postId).isNull("root_id");
         ContentVisibility.applyCommentAuthorVisible(wrapper, viewerId);
+        if (!blockedIds.isEmpty()) {
+            wrapper.notIn("author_id", blockedIds);
+        }
         if ("score".equalsIgnoreCase(sort)) {
             wrapper.orderByDesc("(upvote_count - downvote_count)")
                     .orderByAsc("created_at")
@@ -184,7 +189,7 @@ public class CommentServiceImpl implements CommentService {
             wrapper.orderByAsc("created_at").orderByAsc("id");
         }
         Page<Comment> result = commentMapper.selectPage(new Page<>(page, pageSize), wrapper);
-        List<CommentView> views = assemble(result.getRecords(), true, viewerId);
+        List<CommentView> views = assemble(result.getRecords(), true, viewerId, blockedIds);
         return new PageResult<>(views, (int) result.getTotal(), (int) result.getCurrent(), (int) result.getSize());
     }
 
@@ -195,13 +200,21 @@ public class CommentServiceImpl implements CommentService {
             throw new BizException(ErrorCode.NOT_FOUND, "评论不存在");
         }
         postService.requirePublishedRef(root.getPostId());
+        List<Long> blockedIds = viewerId == null ? List.of() : userService.listBlockedRelationIds(viewerId);
+        if (root.getAuthorId() != null && blockedIds.contains(root.getAuthorId())) {
+            // 父评论已因互黑隐藏：不再返回其回复，避免泄漏孤儿回复
+            return new PageResult<>(List.of(), 0, page, pageSize);
+        }
 
         LambdaQueryWrapper<Comment> wrapper = new LambdaQueryWrapper<>();
         wrapper.eq(Comment::getRootId, rootId);
         ContentVisibility.applyCommentAuthorVisible(wrapper, viewerId);
+        if (!blockedIds.isEmpty()) {
+            wrapper.notIn(Comment::getAuthorId, blockedIds);
+        }
         wrapper.orderByAsc(Comment::getCreatedAt).orderByAsc(Comment::getId);
         Page<Comment> result = commentMapper.selectPage(new Page<>(page, pageSize), wrapper);
-        List<CommentView> views = assemble(result.getRecords(), false, viewerId);
+        List<CommentView> views = assemble(result.getRecords(), false, viewerId, blockedIds);
         return new PageResult<>(views, (int) result.getTotal(), (int) result.getCurrent(), (int) result.getSize());
     }
 
@@ -308,12 +321,13 @@ public class CommentServiceImpl implements CommentService {
      * @param withReplies true 时额外查一次 root_id IN (...) 取全部回复，在内存分组并截取前 3 条
      * @param viewerId    登录查看者 ID（可空）；非空时一次批量 IN 查 myVote，禁 N+1
      */
-    private List<CommentView> assemble(List<Comment> roots, boolean withReplies, Long viewerId) {
+    private List<CommentView> assemble(List<Comment> roots, boolean withReplies, Long viewerId,
+                                       List<Long> blockedIds) {
         if (roots.isEmpty()) {
             return List.of();
         }
         Map<Long, List<Comment>> repliesByRoot = withReplies
-                ? loadReplies(roots.stream().map(Comment::getId).toList(), viewerId)
+                ? loadReplies(roots.stream().map(Comment::getId).toList(), viewerId, blockedIds)
                 : Map.of();
 
         // 一次批量取昵称：评论作者 + 被回复者（replyToUser 只展示昵称）
@@ -376,10 +390,15 @@ public class CommentServiceImpl implements CommentService {
     }
 
     /** 一次查询取回给定顶级评论下的全部回复（按时间升序），按 rootId 分组；作者封禁的回复与列表同口径过滤 */
-    private Map<Long, List<Comment>> loadReplies(Collection<Long> rootIds, Long viewerId) {
+    private Map<Long, List<Comment>> loadReplies(Collection<Long> rootIds, Long viewerId,
+                                                 List<Long> blockedIds) {
         LambdaQueryWrapper<Comment> wrapper = new LambdaQueryWrapper<Comment>()
                 .in(Comment::getRootId, rootIds);
         ContentVisibility.applyCommentAuthorVisible(wrapper, viewerId);
+        if (blockedIds != null && !blockedIds.isEmpty()) {
+            // 预览前 3 条与 replyCount 都基于这份结果，必须同口径排除互黑作者
+            wrapper.notIn(Comment::getAuthorId, blockedIds);
+        }
         List<Comment> replies = commentMapper.selectList(wrapper
                 .orderByAsc(Comment::getCreatedAt)
                 .orderByAsc(Comment::getId));

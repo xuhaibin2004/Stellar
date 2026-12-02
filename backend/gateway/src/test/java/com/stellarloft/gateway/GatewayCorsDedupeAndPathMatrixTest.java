@@ -68,9 +68,11 @@ class GatewayCorsDedupeAndPathMatrixTest {
             "/api/auth/oauth/github/authorize",
             "/api/auth/oauth/github/callback",
             "/api/users/me",
-            "/api/users/me/blocked",
+            "/api/users/me/blocks",
+            "/api/users/42/block",
             "/api/account/security",
             "/api/account/2fa/setup",
+            "/api/account/login-history",
             "/api/account/oauth/bindings",
             "/api/account/oauth/github/authorize",
             "/api/account/oauth/github/bind",
@@ -80,7 +82,13 @@ class GatewayCorsDedupeAndPathMatrixTest {
             "/api/leaderboard",
             "/api/admin/users/42/security",
             "/api/admin/users/42/security/2fa/reset",
-            "/api/admin/users/42/security/force-logout"
+            "/api/admin/users/42/security/force-logout",
+            "/api/admin/login-audits",
+            "/api/admin/login-audits/123",
+            "/api/admin/badges",
+            "/api/admin/badges/5",
+            "/api/admin/users/42/badges",
+            "/api/admin/users/42/badges/FIRST_POST"
     })
     void routesIdentityEndpointsToStellarIdentityRoute(String path) {
         assertThat(firstMatchingRouteId(path)).isEqualTo("stellar-identity-route");
@@ -96,6 +104,9 @@ class GatewayCorsDedupeAndPathMatrixTest {
     @ValueSource(strings = {
             "/api/announcements",
             "/api/announcements/42",
+            "/api/announcements/pending-popups",
+            "/api/announcements/42/read",
+            "/api/announcements/42/acknowledge",
             "/api/reports",
             "/api/admin/reports",
             "/api/admin/reviews",
@@ -110,7 +121,21 @@ class GatewayCorsDedupeAndPathMatrixTest {
             "/api/admin/answers/1/hide",
             "/api/admin/comments/1",
             "/api/admin/answer-comments/1",
-            "/api/admin/question-comments/1"
+            "/api/admin/question-comments/1",
+            "/api/admin/content/batch",
+            "/api/admin/sensitive-words",
+            "/api/admin/sensitive-words/42",
+            "/api/admin/sensitive-words/batch-import",
+            "/api/admin/sensitive-words/batch-status",
+            "/api/admin/sensitive-words/status",
+            "/api/admin/sensitive-words/reload",
+            "/api/admin/sensitive-words/42/activate",
+            "/api/admin/sensitive-words/42/deactivate",
+            "/api/admin/sensitive-words/test",
+            "/api/admin/users/42/role",
+            "/api/admin/users/42/disable",
+            "/api/admin/users/42/enable",
+            "/api/admin/users/42/reputation"
     })
     void routesGovernanceEndpointsToStellarGovernanceRoute(String path) {
         assertThat(firstMatchingRouteId(path)).isEqualTo("stellar-governance-route");
@@ -134,6 +159,8 @@ class GatewayCorsDedupeAndPathMatrixTest {
             "/api/boards/general",
             "/api/tags",
             "/api/tags/1",
+            "/api/tags/1/follow",
+            "/api/tags/following",
             "/api/search/posts",
             "/api/recommendations/posts",
             "/api/uploads/images",
@@ -143,7 +170,8 @@ class GatewayCorsDedupeAndPathMatrixTest {
             "/api/admin/content/questions",
             "/api/admin/boards",
             "/api/admin/tags",
-            "/api/admin/tags/merge"
+            "/api/admin/tags/merge",
+            "/api/admin/tags/1/aliases"
     })
     void routesContentEndpointsToStellarContentRoute(String path) {
         assertThat(firstMatchingRouteId(path)).isEqualTo("stellar-content-route");
@@ -152,15 +180,21 @@ class GatewayCorsDedupeAndPathMatrixTest {
     @ParameterizedTest
     @ValueSource(strings = {
             "/api/notifications",
-            "/api/notifications/stream",
             "/api/notifications/preferences",
             "/api/messages",
             "/api/messages/42",
+            "/api/messages/42/recall",
             "/api/conversations",
             "/api/conversations/42"
     })
     void routesNotificationEndpointsToStellarNotificationRoute(String path) {
         assertThat(firstMatchingRouteId(path)).isEqualTo("stellar-notification-route");
+    }
+
+    @Test
+    void routesSseStreamThroughDedicatedTimeoutExemptRoute() {
+        assertThat(firstMatchingRouteId("/api/notifications/stream"))
+                .isEqualTo("stellar-notification-sse-route");
     }
 
     @Test
@@ -177,6 +211,27 @@ class GatewayCorsDedupeAndPathMatrixTest {
                 .isEqualTo("stellar-identity-route");
     }
 
+    @Test
+    void identityAdminBadgesWinOverGovernanceAdminUsersPrefix() {
+        assertThat(firstMatchingRouteId("/api/admin/users/42/badges"))
+                .isEqualTo("stellar-identity-route");
+        assertThat(firstMatchingRouteId("/api/admin/users/42/badges/FIRST_POST"))
+                .isEqualTo("stellar-identity-route");
+        assertThat(firstMatchingRouteId("/api/admin/users/42/role"))
+                .isEqualTo("stellar-governance-route");
+    }
+
+    @Test
+    void governanceAdminContentBatchWinsOverContentAdminPrefix() {
+        // 治理批量处置（order 4 精确路径）必须抢在内容服务 /api/admin/content/** 列表路由（order 5）之前
+        assertThat(firstMatchingRouteId("/api/admin/content/batch"))
+                .isEqualTo("stellar-governance-route");
+        assertThat(firstMatchingRouteId("/api/admin/content/posts"))
+                .isEqualTo("stellar-content-route");
+        assertThat(firstMatchingRouteId("/api/admin/content/questions"))
+                .isEqualTo("stellar-content-route");
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {
             "/internal",
@@ -186,6 +241,9 @@ class GatewayCorsDedupeAndPathMatrixTest {
             "/internal/mails/trigger",
             "/internal/mails/trigger-digest",
             "/internal/mails/clear-suppression",
+            // 词库快照只能内网服务间调用：网关刻意不暴露 /internal/**，这条断言把它钉死
+            "/internal/sensitive-words",
+            "/internal/sensitive-words/snapshot",
             "/v3/api-docs",
             "/v3/api-docs/swagger-config",
             "/swagger-ui/index.html",

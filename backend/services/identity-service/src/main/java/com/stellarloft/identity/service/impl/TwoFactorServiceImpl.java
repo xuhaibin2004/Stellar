@@ -27,12 +27,14 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.StringUtils;
 
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Objects;
 
 import static com.stellarloft.identity.api.TwoFactorVerification.Outcome.INVALID;
 import static com.stellarloft.identity.api.TwoFactorVerification.Outcome.RECOVERY_CODE;
@@ -58,6 +60,7 @@ public class TwoFactorServiceImpl implements TwoFactorService {
     private final LoginRateLimiter loginRateLimiter;
     private final AccountRateLimiter accountRateLimiter;
     private final PasswordEncoder passwordEncoder;
+    private final TransactionTemplate transaction;
 
     @Override
     public TwoFactorStatus status(Long userId) {
@@ -132,42 +135,61 @@ public class TwoFactorServiceImpl implements TwoFactorService {
     }
 
     @Override
-    @Transactional
     public TwoFactorDisableResponse disable(Long userId, String password, String code) {
-        User user = requireUserForUpdate(userId);
-        UserService.requireVerifiedEmail(user);
-        if (!isEnabled(user)) {
-            throw new BizException(ErrorCode.STATE_NOT_ALLOWED, "两步验证未启用");
-        }
-        // 强制守卫先于密码 / 码校验：不借响应差异泄露「密码是否正确」（管理员账号安全轮次，409/10008）
-        if (user.getTotpRequired() != null && user.getTotpRequired() == 1) {
-            throw new BizException(ErrorCode.TWO_FACTOR_ENFORCED);
-        }
-        checkPassword(user, password);
-        verifySensitiveCode(user, code);
-        userService.clearTotp(userId);
-        recoveryCodeMapper.deleteByUserId(userId);
-        accountNoticeOutbox.append(userId, "TWO_FACTOR_DISABLED", LocalDateTime.now());
-        log.info("两步验证已关闭: userId={}", userId);
-        return new TwoFactorDisableResponse(false);
+        User snapshot = requireUser(userId);
+        requireEnabledAndVerified(snapshot);
+        requireDisableAllowed(snapshot);
+        checkPassword(snapshot, password);
+        return transaction.execute(status -> {
+            User user = requireUserForUpdate(userId);
+            requireEnabledAndVerified(user);
+            requireDisableAllowed(user);
+            requireSamePassword(user, snapshot);
+            verifySensitiveCode(user, code);
+            userService.clearTotp(userId);
+            recoveryCodeMapper.deleteByUserId(userId);
+            accountNoticeOutbox.append(userId, "TWO_FACTOR_DISABLED", LocalDateTime.now());
+            log.info("两步验证已关闭: userId={}", userId);
+            return new TwoFactorDisableResponse(false);
+        });
     }
 
     @Override
-    @Transactional
     public RecoveryCodesResponse regenerateRecoveryCodes(Long userId, String password, String code) {
-        User user = requireUserForUpdate(userId);
+        User snapshot = requireUser(userId);
+        requireEnabledAndVerified(snapshot);
+        checkPassword(snapshot, password);
+        return transaction.execute(status -> {
+            User user = requireUserForUpdate(userId);
+            requireEnabledAndVerified(user);
+            requireSamePassword(user, snapshot);
+            verifySensitiveCode(user, code);
+            List<String> codes = RecoveryCodes.generate();
+            recoveryCodeMapper.deleteUnusedByUserId(userId);
+            insertRecoveryCodes(userId, codes);
+            accountNoticeOutbox.append(userId, "RECOVERY_CODES_REGENERATED", LocalDateTime.now());
+            log.info("恢复码已重新生成: userId={}, count={}", userId, codes.size());
+            return UserRecoveryCodeConverter.toResponse(codes);
+        });
+    }
+
+    private void requireEnabledAndVerified(User user) {
         UserService.requireVerifiedEmail(user);
         if (!isEnabled(user)) {
             throw new BizException(ErrorCode.STATE_NOT_ALLOWED, "两步验证未启用");
         }
-        checkPassword(user, password);
-        verifySensitiveCode(user, code);
-        List<String> codes = RecoveryCodes.generate();
-        recoveryCodeMapper.deleteUnusedByUserId(userId);
-        insertRecoveryCodes(userId, codes);
-        accountNoticeOutbox.append(userId, "RECOVERY_CODES_REGENERATED", LocalDateTime.now());
-        log.info("恢复码已重新生成: userId={}, count={}", userId, codes.size());
-        return UserRecoveryCodeConverter.toResponse(codes);
+    }
+
+    private void requireDisableAllowed(User user) {
+        if (Integer.valueOf(1).equals(user.getTotpRequired())) {
+            throw new BizException(ErrorCode.TWO_FACTOR_ENFORCED);
+        }
+    }
+
+    private void requireSamePassword(User user, User snapshot) {
+        if (!Objects.equals(user.getPasswordHash(), snapshot.getPasswordHash())) {
+            throw new BizException(ErrorCode.BAD_CREDENTIALS, "当前密码不正确");
+        }
     }
 
     @Override

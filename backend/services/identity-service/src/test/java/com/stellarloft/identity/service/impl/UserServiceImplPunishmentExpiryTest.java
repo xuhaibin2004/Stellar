@@ -5,6 +5,7 @@ import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.stellarloft.common.api.BizException;
 import com.stellarloft.common.api.ErrorCode;
 import com.stellarloft.common.cache.UserSnapshotCache;
+import com.stellarloft.identity.domain.service.SensitiveContentGuard;
 import com.stellarloft.identity.entity.User;
 import com.stellarloft.identity.map.ReputationLogMapper;
 import com.stellarloft.identity.map.UserFollowMapper;
@@ -63,7 +64,8 @@ class UserServiceImplPunishmentExpiryTest {
                 mock(BlockService.class),
                 mock(UserTokenService.class),
                 mock(UserSnapshotCache.class),
-                expiryService);
+                expiryService,
+                mock(SensitiveContentGuard.class));
     }
 
     // ===== 惰性解封 =====

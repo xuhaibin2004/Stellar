@@ -40,6 +40,15 @@ public interface NotificationDigestScheduleMapper extends BaseMapper<Notificatio
                    @Param("leaseUntil") LocalDateTime leaseUntil,
                    @Param("now") LocalDateTime now);
 
+    @Update("""
+            UPDATE t_notification_digest_schedule
+            SET status = 'IDLE', lease_owner = NULL, lease_until = NULL, updated_at = #{now}
+            WHERE id = 1 AND period = #{period} AND status = 'RUNNING'
+              AND lease_owner = #{owner} AND lease_until >= #{now}
+            """)
+    int yieldLease(@Param("period") LocalDateTime period, @Param("owner") String owner,
+                   @Param("now") LocalDateTime now);
+
     /** 当前持有者续租；过期、被抢占或状态变化均返回 0。 */
     @Update("""
             UPDATE t_notification_digest_schedule

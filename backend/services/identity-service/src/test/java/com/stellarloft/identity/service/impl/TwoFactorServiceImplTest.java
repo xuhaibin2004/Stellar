@@ -14,9 +14,12 @@ import com.stellarloft.identity.support.LoginRateLimiter;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
 import org.springframework.security.crypto.password.PasswordEncoder;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionStatus;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.LocalDateTime;
+import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -41,13 +44,16 @@ class TwoFactorServiceImplTest {
     private final LoginRateLimiter loginRateLimiter = mock(LoginRateLimiter.class);
     private final AccountRateLimiter accountRateLimiter = mock(AccountRateLimiter.class);
     private final PasswordEncoder passwordEncoder = mock(PasswordEncoder.class);
+    private final PlatformTransactionManager transactions = mock(PlatformTransactionManager.class);
     private final TwoFactorServiceImpl service = new TwoFactorServiceImpl(userService, userMapper,
-            recoveryCodeMapper, secretCipher, outbox, loginRateLimiter, accountRateLimiter, passwordEncoder);
+            recoveryCodeMapper, secretCipher, outbox, loginRateLimiter, accountRateLimiter, passwordEncoder,
+            new TransactionTemplate(transactions));
 
     @Test
     void allSensitiveOperationsRequireVerifiedEmailBeforeConsumingCode() {
         User user = user();
         user.setEmailVerifiedAt(null);
+        when(userService.findById(7L)).thenReturn(Optional.of(user));
         when(userMapper.selectByIdForUpdate(7L)).thenReturn(user);
 
         assertEmailNotVerified(() -> service.setup(7L));
@@ -62,8 +68,11 @@ class TwoFactorServiceImplTest {
     }
 
     @Test
-    void disableConsumesCodeAndWritesOutboxInsideTransactionalMethod() throws Exception {
+    void disableChecksPasswordBeforeLockAndCommitsOutboxWithCodeConsumption() {
         User user = user();
+        when(userService.findById(7L)).thenReturn(Optional.of(user));
+        TransactionStatus status = mock(TransactionStatus.class);
+        when(transactions.getTransaction(any())).thenReturn(status);
         when(userMapper.selectByIdForUpdate(7L)).thenReturn(user);
         when(passwordEncoder.matches("password", "hash")).thenReturn(true);
         String code = "AAAA-BBBB-CCCC-DDDD";
@@ -72,16 +81,49 @@ class TwoFactorServiceImplTest {
 
         service.disable(7L, "password", code);
 
-        InOrder order = inOrder(recoveryCodeMapper, userService, outbox);
+        InOrder order = inOrder(passwordEncoder, userMapper, recoveryCodeMapper, userService, outbox, transactions);
+        order.verify(passwordEncoder).matches("password", "hash");
+        order.verify(userMapper).selectByIdForUpdate(7L);
         order.verify(recoveryCodeMapper).consume(eq(7L),
                 eq(RecoveryCodes.hash(RecoveryCodes.normalize(code))), any());
         order.verify(userService).clearTotp(7L);
         order.verify(recoveryCodeMapper).deleteByUserId(7L);
         order.verify(outbox).append(eq(7L), eq("TWO_FACTOR_DISABLED"), any());
-        assertThat(TwoFactorServiceImpl.class.getMethod("disable", Long.class, String.class, String.class)
-                .getAnnotation(Transactional.class)).isNotNull();
-        assertThat(TwoFactorServiceImpl.class.getMethod("regenerateRecoveryCodes",
-                Long.class, String.class, String.class).getAnnotation(Transactional.class)).isNotNull();
+        order.verify(transactions).commit(status);
+    }
+
+    @Test
+    void enforcedTotpIsCheckedBeforePasswordOrRateLimiter() {
+        User user = user();
+        user.setTotpRequired(1);
+        when(userService.findById(7L)).thenReturn(Optional.of(user));
+        assertThatThrownBy(() -> service.disable(7L, "wrong", "123456"))
+                .isInstanceOfSatisfying(BizException.class,
+                        ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.TWO_FACTOR_ENFORCED));
+        verify(passwordEncoder, never()).matches(any(), any());
+        verify(loginRateLimiter, never()).tryAcquire(anyString());
+        verify(userMapper, never()).selectByIdForUpdate(7L);
+    }
+
+    @Test
+    void wrongPasswordDoesNotLockUserAndChangedPasswordCannotRegenerateCodes() {
+        when(userService.findById(7L)).thenReturn(Optional.of(user()));
+        assertThatThrownBy(() -> service.disable(7L, "wrong", "123456"))
+                .isInstanceOf(BizException.class);
+        verify(userMapper, never()).selectByIdForUpdate(7L);
+
+        User changed = user();
+        changed.setPasswordHash("changed");
+        when(userMapper.selectByIdForUpdate(7L)).thenReturn(changed);
+        when(passwordEncoder.matches("password", "hash")).thenReturn(true);
+        when(transactions.getTransaction(any())).thenReturn(mock(TransactionStatus.class));
+        assertThatThrownBy(() -> service.regenerateRecoveryCodes(7L, "password", "123456"))
+                .isInstanceOfSatisfying(BizException.class,
+                        ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.BAD_CREDENTIALS));
+        InOrder order = inOrder(passwordEncoder, userMapper);
+        order.verify(passwordEncoder).matches("password", "hash");
+        order.verify(userMapper).selectByIdForUpdate(7L);
+        verify(outbox, never()).append(anyLong(), anyString(), any());
     }
 
     private static void assertEmailNotVerified(org.assertj.core.api.ThrowableAssert.ThrowingCallable call) {

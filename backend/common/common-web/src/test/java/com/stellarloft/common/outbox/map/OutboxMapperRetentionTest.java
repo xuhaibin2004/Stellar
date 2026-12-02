@@ -128,6 +128,23 @@ class OutboxMapperRetentionTest {
         assertThat(countInbox("content")).isEqualTo(1);
     }
 
+    @Test
+    void deletesOnlyExpiredSkippedRowsAndReplaysOnlyFailedRowsForTheProducer() throws Exception {
+        insertOutbox("content", "SKIPPED", NOW.minusDays(30), NOW.minusDays(30));
+        insertOutbox("content", "SKIPPED", NOW.minusDays(1), NOW.minusDays(1));
+        insertOutbox("content", "FAILED", NOW.minusDays(10), NOW.minusDays(10));
+
+        assertThat(mapper.deleteSkippedBefore("content", NOW.minusDays(7), 1)).isEqualTo(1);
+        assertThat(mapper.countByStatus("content", "SKIPPED")).isEqualTo(1);
+        var failed = mapper.selectFailed("content", 1, 0).get(0);
+        assertThat(mapper.selectFailed("content", 1, 1)).isEmpty();
+        assertThat(mapper.replayFailed(failed.getId(), "identity", NOW)).isZero();
+        assertThat(mapper.replayFailed(failed.getId(), "content", NOW)).isEqualTo(1);
+        assertThat(mapper.replayFailed(failed.getId(), "content", NOW)).isZero();
+        assertThat(mapper.selectById(failed.getId()).getStatus()).isEqualTo("PENDING");
+        assertThat(mapper.selectById(failed.getId()).getAttempts()).isZero();
+    }
+
     private void insertOutbox(String producer, String status,
                               LocalDateTime createdAt, LocalDateTime updatedAt) throws Exception {
         try (Connection connection = dataSource.getConnection();

@@ -41,6 +41,8 @@ import com.stellarloft.content.map.QuestionMapper;
 import com.stellarloft.content.map.QuestionTagMapper;
 import com.stellarloft.content.service.QuestionService;
 import com.stellarloft.content.service.QuestionViewService;
+import com.stellarloft.content.service.TagFollowService;
+import com.stellarloft.content.support.FollowingTagFilter;
 import com.stellarloft.content.domain.service.QuestionHotScore;
 import com.stellarloft.identity.api.UserBrief;
 import com.stellarloft.content.client.UserFacade;
@@ -91,6 +93,8 @@ public class QuestionServiceImpl implements QuestionService {
     private final AnswerMapper answerMapper;
     private final BoardService boardService;
     private final TagService tagService;
+    /** @标签关注轮次（V52）：只看我关注标签的问题列表用，只读调用 */
+    private final TagFollowService tagFollowService;
     private final UserFacade userService;
     private final QuestionViewService questionViewService;
     private final SensitiveContentGuard sensitiveWordChecker;
@@ -138,7 +142,7 @@ public class QuestionServiceImpl implements QuestionService {
             question.setHotScore(0);
             questionMapper.insert(question);
 
-            List<TagRef> tags = saveTags(question.getId(), tagNames);
+            List<TagRef> tags = saveTags(question.getId(), tagNames, Set.of());
 
             // 板块与标签计数同一事务调整，提问者计数提交后异步同步；PENDING 不计
             if (!review) {
@@ -180,6 +184,7 @@ public class QuestionServiceImpl implements QuestionService {
         UpdatedQuestion updated = transactionTemplate.execute(status -> {
             Map<Long, Board> boards = lockBoards(pre.getBoardId(), request.boardId());
             Question question = requireQuestionForUpdate(questionId);
+            assertBoardUnchanged(pre.getBoardId(), question.getBoardId());
             assertOwnedQuestion(question, operatorId);
             if (Question.STATUS_PENDING.equals(question.getStatus())) {
                 throw new BizException(ErrorCode.STATE_NOT_ALLOWED, "内容审核中，暂不可编辑");
@@ -220,7 +225,12 @@ public class QuestionServiceImpl implements QuestionService {
                         .set(Question::getReviewedAt, null));
             }
 
-            List<TagRef> newTags = replaceTags(questionId, tagNames);
+            // 编辑场景的保留集合：该问题当前已关联的标签 ID（含已停用）。必须在 replaceTags 删除之前取，
+            // 否则先删后插会让「原本就有」的信息丢失，停用标签会被误判成新选标签。
+            // 但「驳回重提」是一次新的发布动作，必须按新内容强校验（与上面的 board.requireActive() 同口径）：
+            // 否则可以先把标签挂到被驳回的问题上，等管理员停用该标签后再重提，绕过 I4（停用标签不能被新内容使用）。
+            Set<Long> retainableTagIds = wasRejected ? Set.of() : currentTagIds(questionId);
+            List<TagRef> newTags = replaceTags(questionId, tagNames, retainableTagIds);
             boolean newlyPublished = false;
             if (wasPublished) {
                 if (!oldBoardId.equals(board.getId())) {
@@ -254,6 +264,7 @@ public class QuestionServiceImpl implements QuestionService {
             // 统一「先板块、再问题、最后回答」锁序（ERR-01）
             boardService.requireByIdForUpdate(pre.getBoardId());
             Question question = requireQuestionForUpdate(questionId);
+            assertBoardUnchanged(pre.getBoardId(), question.getBoardId());
             assertOwnedQuestion(question, operatorId);
             cascadeDelete(question, operatorId, List.of());
         });
@@ -335,12 +346,34 @@ public class QuestionServiceImpl implements QuestionService {
 
     @Override
     public PageResult<QuestionListItemResponse> pagePublished(QuestionListQuery query) {
-        // 关注流：查询参数无法被 Security 拦截，必须在这里显式要求登录
+        // 两种「只看关注」互斥：叠加后结果既受作者又受标签约束，语义无法解释
+        if (query.following() && query.followingTags()) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED, "following 与 followingTags 不能同时为 true");
+        }
+        // 关注流 / 关注标签流：查询参数无法被 Security 拦截，必须在这里显式要求登录
         List<Long> followeeIds = null;
-        if (query.following()) {
-            if (query.viewerId() == null) {
-                throw new BizException(ErrorCode.UNAUTHORIZED);
+        if (query.following() && query.viewerId() == null) {
+            throw new BizException(ErrorCode.UNAUTHORIZED);
+        }
+        if (query.followingTags() && query.viewerId() == null) {
+            throw new BizException(ErrorCode.UNAUTHORIZED);
+        }
+        // 关注标签流：先取「我关注的启用标签」，为空直接空页（不查库，也不报错）
+        List<Long> followedTagIds = null;
+        if (query.followingTags()) {
+            followedTagIds = tagFollowService.followingActiveTagIds(query.viewerId());
+            if (followedTagIds.isEmpty()) {
+                return new PageResult<>(List.of(), 0, query.page(), query.pageSize());
             }
+        }
+        List<Long> blockedIds = query.viewerId() == null
+                ? List.of()
+                : userService.listBlockedRelationIds(query.viewerId());
+        // 指定作者与查看者互黑：公开列表直接空页，避免通过 authorId 探测对方作品
+        if (!query.following() && query.authorId() != null && blockedIds.contains(query.authorId())) {
+            return new PageResult<>(List.of(), 0, query.page(), query.pageSize());
+        }
+        if (query.following()) {
             followeeIds = userService.listFolloweeIds(query.viewerId());
             if (followeeIds.isEmpty()) {
                 // 没关注任何人 → 空页
@@ -348,19 +381,10 @@ public class QuestionServiceImpl implements QuestionService {
             }
         }
 
-        // 标签过滤：先查关联 questionIds；标签不存在 → 20004，关联为空 → 空页
-        List<Long> tagQuestionIds = null;
+        // 标签过滤：改用参数绑定的 EXISTS 子查询（热标签关联行可能上万，不再把全量 ID 拉进内存再 IN）；
+        // 标签不存在 → 20004；EXISTS 天然返回空集，无需提前短路
         if (query.tagId() != null) {
             tagService.requireById(query.tagId());
-            tagQuestionIds = questionTagMapper.selectList(new LambdaQueryWrapper<QuestionTag>()
-                            .eq(QuestionTag::getTagId, query.tagId()))
-                    .stream()
-                    .map(QuestionTag::getQuestionId)
-                    .distinct()
-                    .toList();
-            if (tagQuestionIds.isEmpty()) {
-                return new PageResult<>(List.of(), 0, query.page(), query.pageSize());
-            }
         }
 
         // 关键词：剥离通配符后为空（如输入 "%"）→ 空页，避免 LIKE '%%' 放大结果
@@ -375,6 +399,10 @@ public class QuestionServiceImpl implements QuestionService {
         wrapper.select(Question.class, info -> !"content_md".equals(info.getColumn()));
         wrapper.eq(Question::getStatus, Question.STATUS_PUBLISHED);
         applyPublicAuthorVisibility(wrapper, query.viewerId());
+        if (!blockedIds.isEmpty()) {
+            // 关注流也兜底排除残留脏关注：拉黑时已解互关，但历史数据可能尚未清洗
+            wrapper.notIn(Question::getAuthorId, blockedIds);
+        }
         if (query.boardId() != null) {
             wrapper.eq(Question::getBoardId, query.boardId());
         }
@@ -384,8 +412,14 @@ public class QuestionServiceImpl implements QuestionService {
         } else if (query.authorId() != null) {
             wrapper.eq(Question::getAuthorId, query.authorId());
         }
-        if (tagQuestionIds != null) {
-            wrapper.in(Question::getId, tagQuestionIds);
+        if (query.tagId() != null) {
+            wrapper.apply("EXISTS (SELECT 1 FROM t_question_tag qt WHERE qt.question_id = t_question.id AND qt.tag_id = {0})",
+                    query.tagId());
+        }
+        if (followedTagIds != null) {
+            // 关注标签流：标签 ID 全部走 {0}..{n} 预编译参数，表名 / 列名是本类写死的常量
+            wrapper.apply(FollowingTagFilter.exists("t_question_tag", "question_id", "t_question",
+                    followedTagIds.size()), followedTagIds.toArray());
         }
         if (!strippedKeyword.isEmpty()) {
             wrapper.and(w -> w.like(Question::getTitle, strippedKeyword)
@@ -457,6 +491,11 @@ public class QuestionServiceImpl implements QuestionService {
             return toDetail(question, loadTags(questionId));
         }
         // 浏览计数按「问题 + 查看者 + 自然日」去重：只有当天首次浏览才 +1
+        boolean owner = viewerId != null && question.getAuthorId().equals(viewerId);
+        if (viewerId != null && !owner && userService.listBlockedRelationIds(viewerId)
+                .contains(question.getAuthorId())) {
+            throw new BizException(ErrorCode.NOT_FOUND, "问题不存在");
+        }
         boolean counted = questionViewService.recordView(questionId, viewerId, clientIp);
         if (counted) {
             question.setViewCount(question.getViewCount() + 1);
@@ -520,7 +559,7 @@ public class QuestionServiceImpl implements QuestionService {
     @Override
     @Transactional
     public void setPinned(Long questionId, boolean pinned) {
-        requireQuestionRow(questionId);
+        requireQuestionForUpdateAndBoard(questionId);
         questionMapper.update(null, new LambdaUpdateWrapper<Question>()
                 .eq(Question::getId, questionId)
                 .set(Question::getIsPinned, pinned ? 1 : 0));
@@ -530,7 +569,7 @@ public class QuestionServiceImpl implements QuestionService {
     @Override
     @Transactional
     public void setFeatured(Long questionId, boolean featured) {
-        requireQuestionRow(questionId);
+        requireQuestionForUpdateAndBoard(questionId);
         questionMapper.update(null, new LambdaUpdateWrapper<Question>()
                 .eq(Question::getId, questionId)
                 .set(Question::getIsFeatured, featured ? 1 : 0));
@@ -543,6 +582,7 @@ public class QuestionServiceImpl implements QuestionService {
         Question pre = requireQuestionRow(questionId);
         Board board = boardService.requireByIdForUpdate(pre.getBoardId());
         Question question = requireQuestionForUpdate(questionId);
+        assertBoardUnchanged(pre.getBoardId(), question.getBoardId());
         if (hidden && !Question.STATUS_PUBLISHED.equals(question.getStatus())) {
             throw new BizException(ErrorCode.STATE_NOT_ALLOWED, "只有已发布问题可以隐藏");
         }
@@ -568,7 +608,7 @@ public class QuestionServiceImpl implements QuestionService {
     @Override
     @Transactional
     public void setLocked(Long questionId, boolean locked) {
-        requireQuestionRow(questionId);
+        requireQuestionForUpdateAndBoard(questionId);
         questionMapper.update(null, new LambdaUpdateWrapper<Question>()
                 .eq(Question::getId, questionId)
                 .set(Question::getIsLocked, locked ? 1 : 0));
@@ -582,6 +622,7 @@ public class QuestionServiceImpl implements QuestionService {
         boardService.requireByIdForUpdate(pre.getBoardId());
         // 统一「先板块、再问题、最后回答」锁序（ERR-01）
         Question question = requireQuestionForUpdate(questionId);
+        assertBoardUnchanged(pre.getBoardId(), question.getBoardId());
         boolean wasPublished = Question.STATUS_PUBLISHED.equals(question.getStatus());
         List<UserInteractionSyncEvent.Command> extra = wasPublished
                 ? List.of(new UserInteractionSyncEvent.AdjustReputation(
@@ -655,6 +696,7 @@ public class QuestionServiceImpl implements QuestionService {
         Question pre = requireQuestionRow(questionId);
         boardService.requireByIdForUpdate(pre.getBoardId());
         Question question = requireQuestionForUpdate(questionId);
+        assertBoardUnchanged(pre.getBoardId(), question.getBoardId());
         if (!Question.STATUS_PENDING.equals(question.getStatus())) {
             throw new BizException(ErrorCode.STATE_NOT_ALLOWED, "只有待审核问题可以驳回");
         }
@@ -735,6 +777,20 @@ public class QuestionServiceImpl implements QuestionService {
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "问题不存在"));
     }
 
+    private Question requireQuestionForUpdateAndBoard(Long questionId) {
+        Question pre = requireQuestionRow(questionId);
+        boardService.requireByIdForUpdate(pre.getBoardId());
+        Question locked = requireQuestionForUpdate(questionId);
+        assertBoardUnchanged(pre.getBoardId(), locked.getBoardId());
+        return locked;
+    }
+
+    private static void assertBoardUnchanged(Long expectedBoardId, Long currentBoardId) {
+        if (!expectedBoardId.equals(currentBoardId)) {
+            throw new BizException(ErrorCode.STATE_NOT_ALLOWED, "内容状态已变化，请重试");
+        }
+    }
+
     /** 取问题并校验作者身份：不存在 → 20004；他人的非公开内容（待审/未通过/隐藏）→ 20004（不泄漏存在性）；非作者的公开内容 → 10004 */
     private Question requireOwnedQuestion(Long questionId, Long operatorId) {
         Question question = requireQuestionRow(questionId);
@@ -772,9 +828,13 @@ public class QuestionServiceImpl implements QuestionService {
         return tagNames;
     }
 
-    /** 按名称解析/创建标签并建立问题关联 */
-    private List<TagRef> saveTags(Long questionId, List<String> tagNames) {
-        List<TagRef> tags = tagService.findOrCreateRefs(tagNames);
+    /**
+     * 按名称解析/创建标签并建立问题关联。
+     *
+     * @param retainableTagIds 编辑场景允许保留的已停用标签 ID；提问 / 驳回重提传空集合（强校验全部启用）
+     */
+    private List<TagRef> saveTags(Long questionId, List<String> tagNames, Set<Long> retainableTagIds) {
+        List<TagRef> tags = tagService.findOrCreateRefs(tagNames, retainableTagIds);
         for (TagRef tag : tags) {
             QuestionTag relation = new QuestionTag();
             relation.setQuestionId(questionId);
@@ -785,9 +845,16 @@ public class QuestionServiceImpl implements QuestionService {
     }
 
     /** 全量覆盖问题标签：先删后插（同一事务） */
-    private List<TagRef> replaceTags(Long questionId, List<String> tagNames) {
+    private List<TagRef> replaceTags(Long questionId, List<String> tagNames, Set<Long> retainableTagIds) {
         questionTagMapper.delete(new LambdaQueryWrapper<QuestionTag>().eq(QuestionTag::getQuestionId, questionId));
-        return saveTags(questionId, tagNames);
+        return saveTags(questionId, tagNames, retainableTagIds);
+    }
+
+    /** 问题当前已关联的标签 ID（编辑时用于「允许保留已停用标签」的判定，必须在先删后插之前取） */
+    private Set<Long> currentTagIds(Long questionId) {
+        return questionTagMapper.selectList(new LambdaQueryWrapper<QuestionTag>()
+                        .eq(QuestionTag::getQuestionId, questionId))
+                .stream().map(QuestionTag::getTagId).collect(Collectors.toSet());
     }
 
     private static void applyPublicAuthorVisibility(LambdaQueryWrapper<Question> wrapper, Long viewerId) {

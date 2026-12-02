@@ -12,6 +12,7 @@ import java.util.Optional;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -37,5 +38,52 @@ class MailAccountCleanupServiceImplTest {
         verify(preferenceMapper).delete(any());
         verify(tokenMapper).delete(any());
         verify(suppressionMapper).delete(any());
+    }
+
+    /**
+     * P0-3a：V40 的匿名注册验证码行 {@code user_id IS NULL}，按 user_id 删不到，
+     * 必须再用「归一化小写邮箱」删一次，否则明文 to_email + 验证码滞留。
+     */
+    @Test
+    void deletesAnonymousRegistrationCodeRowsByNormalizedEmail() {
+        MailUserView view = new MailUserView();
+        view.setEmail("  User.Name@Example.COM ");
+        when(directoryMapper.findById(7L)).thenReturn(Optional.of(view));
+
+        service.deleteUserMailData(7L);
+
+        verify(outboxMapper).deleteByUserId(7L);
+        verify(outboxMapper).deleteAnonymousByEmail("user.name@example.com");
+    }
+
+    @Test
+    void skipsAnonymousCleanupWhenDirectoryHasNoEmail() {
+        MailUserView view = new MailUserView();
+        view.setEmail("   ");
+        when(directoryMapper.findById(7L)).thenReturn(Optional.of(view));
+
+        service.deleteUserMailData(7L);
+
+        verify(outboxMapper).deleteByUserId(7L);
+        verify(outboxMapper, never()).deleteAnonymousByEmail(any());
+    }
+
+    @Test
+    void skipsAnonymousCleanupWhenUserDirectoryRowIsMissing() {
+        when(directoryMapper.findById(7L)).thenReturn(Optional.empty());
+
+        service.deleteUserMailData(7L);
+
+        verify(outboxMapper).deleteByUserId(7L);
+        verify(outboxMapper, never()).deleteAnonymousByEmail(any());
+    }
+
+    @Test
+    void nullUserIdIsNoOp() {
+        service.deleteUserMailData(null);
+
+        verify(directoryMapper, never()).findById(any());
+        verify(outboxMapper, never()).deleteByUserId(any());
+        verify(outboxMapper, never()).deleteAnonymousByEmail(any());
     }
 }

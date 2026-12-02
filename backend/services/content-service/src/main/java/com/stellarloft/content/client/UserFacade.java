@@ -48,6 +48,14 @@ public interface UserFacade {
      */
     Set<BlockPair> findBlockedPairs(Collection<BlockPair> pairs);
 
+    /**
+     * 读展示 / 过滤专用：合并返回「我拉黑的」与「拉黑我的」用户 ID（identity 侧有界缓存）。
+     *
+     * <p>游客（{@code viewerId == null}）直接返回空列表且不发 RPC；远端不可用时 fail-open
+     * 返回空列表，避免读路径因身份服务抖动整体雪崩。写守卫必须使用 {@link #checkBlockedPairs}。
+     */
+    List<Long> listBlockedRelationIds(Long viewerId);
+
     void adjustPostCount(Long userId, int delta);
 
     void adjustLikeReceivedCount(Long userId, int delta);

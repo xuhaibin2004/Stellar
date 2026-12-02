@@ -1,5 +1,7 @@
 package com.stellarloft.content.service.impl;
 
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.stellarloft.common.api.BizException;
 import com.stellarloft.common.api.ErrorCode;
 import com.stellarloft.content.client.UserFacade;
@@ -13,6 +15,7 @@ import com.stellarloft.content.entity.Board;
 import com.stellarloft.content.entity.Post;
 import com.stellarloft.content.entity.PostTag;
 import com.stellarloft.content.entity.Question;
+import com.stellarloft.content.entity.QuestionTag;
 import com.stellarloft.content.entity.Tag;
 import com.stellarloft.content.map.PostMapper;
 import com.stellarloft.content.map.PostTagMapper;
@@ -24,11 +27,15 @@ import com.stellarloft.content.service.ContentQuotaService;
 import com.stellarloft.content.service.MentionService;
 import com.stellarloft.content.service.PostViewService;
 import com.stellarloft.content.service.QuestionViewService;
+import com.stellarloft.content.service.TagFollowService;
 import com.stellarloft.content.service.TagService;
 import com.stellarloft.content.vo.BoardRef;
+import com.stellarloft.content.vo.TagRef;
 import com.stellarloft.identity.api.AuthorSnapshot;
 import com.stellarloft.identity.api.ReputationLevel;
 import com.stellarloft.identity.api.UserBrief;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
@@ -39,6 +46,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -58,8 +66,21 @@ class PostQuestionPublicationGateTest {
     private QuestionTagMapper questionTagMapper;
     private BoardService boardService;
     private UserFacade userFacade;
+    private TagService tagService;
     private PostServiceImpl postService;
     private QuestionServiceImpl questionService;
+
+    /**
+     * 驳回分支会走 {@code new LambdaUpdateWrapper<Post>().set(Post::getReviewNote, null)}，
+     * 纯 Mockito 环境没有 MyBatis-Plus 启动时的 TableInfo 注册，必须先手工初始化，
+     * 否则报「can not find lambda cache for this entity」。
+     */
+    @BeforeAll
+    static void initTableInfo() {
+        MapperBuilderAssistant assistant = new MapperBuilderAssistant(new MybatisConfiguration(), "");
+        TableInfoHelper.initTableInfo(assistant, Post.class);
+        TableInfoHelper.initTableInfo(assistant, Question.class);
+    }
 
     @BeforeEach
     void setUp() {
@@ -69,7 +90,7 @@ class PostQuestionPublicationGateTest {
         questionTagMapper = mock(QuestionTagMapper.class);
         boardService = mock(BoardService.class);
         userFacade = mock(UserFacade.class);
-        TagService tagService = mock(TagService.class);
+        tagService = mock(TagService.class);
         PlatformTransactionManager txManager = mock(PlatformTransactionManager.class);
         when(txManager.getTransaction(any())).thenReturn(new SimpleTransactionStatus());
         TransactionTemplate transactionTemplate = new TransactionTemplate(txManager);
@@ -91,12 +112,14 @@ class PostQuestionPublicationGateTest {
         when(postTagMapper.selectList(any())).thenReturn(List.of(relation));
         when(tagService.findByIds(any())).thenReturn(Map.of(3L, tag));
 
-        postService = new PostServiceImpl(postMapper, postTagMapper, boardService, tagService, userFacade,
+        postService = new PostServiceImpl(postMapper, postTagMapper, boardService, tagService,
+                mock(TagFollowService.class), userFacade,
                 mock(PostViewService.class), mock(SensitiveContentGuard.class), mock(ReviewPolicy.class),
                 mock(MentionService.class), mock(ApplicationEventPublisher.class), transactionTemplate,
                 mock(ContentQuotaService.class), mock(ContentCascadeDeleteService.class));
         questionService = new QuestionServiceImpl(questionMapper, questionTagMapper, mock(com.stellarloft.content.map.AnswerMapper.class),
-                boardService, tagService, userFacade, mock(QuestionViewService.class),
+                boardService, tagService, mock(TagFollowService.class), userFacade,
+                mock(QuestionViewService.class),
                 mock(SensitiveContentGuard.class), mock(ReviewPolicy.class), mock(MentionService.class),
                 mock(ApplicationEventPublisher.class), transactionTemplate, mock(ContentQuotaService.class),
                 mock(ContentCascadeDeleteService.class));
@@ -252,6 +275,100 @@ class PostQuestionPublicationGateTest {
 
         verify(questionMapper).updateById(question);
         verify(boardService, never()).requireActiveRef(anyLong());
+    }
+
+    // ===== retainableTagIds：发布门强校验 vs 编辑保留（I4 / 设计文档 5.4） =====
+
+    @Test
+    void postRejectedResubmitValidatesTagsAsNewContent() {
+        Post post = post(1L, 10L, 5L, Post.STATUS_REJECTED);
+        stubPostUpdate(post);
+
+        postService.update(1L, 10L, new PostUpdateRequest("Post title", "body", 5L, List.of("Java"), true));
+
+        // 驳回重提是一次新的发布动作：必须传空集合，停用标签会在 findOrCreateByNames 里被拒（I4）
+        verify(tagService).findOrCreateByNames(List.of("Java"), Set.of());
+    }
+
+    @Test
+    void postDraftPublishValidatesTagsAsNewContent() {
+        Post post = post(1L, 10L, 5L, Post.STATUS_DRAFT);
+        stubPostUpdate(post);
+
+        postService.update(1L, 10L, new PostUpdateRequest("Post title", "body", 5L, List.of("Java"), true));
+
+        // 草稿发布同理：否则可以先把标签挂到草稿上，等管理员停用后再发布
+        verify(tagService).findOrCreateByNames(List.of("Java"), Set.of());
+    }
+
+    @Test
+    void postDraftSaveKeepsExistingTags() {
+        Post post = post(1L, 10L, 5L, Post.STATUS_DRAFT);
+        stubPostUpdate(post);
+
+        postService.update(1L, 10L, new PostUpdateRequest("Post title", "body", 5L, List.of("Java"), false));
+
+        // 草稿保存不发布：允许保留原有的已停用标签
+        verify(tagService).findOrCreateByNames(List.of("Java"), Set.of(3L));
+    }
+
+    @Test
+    void publishedPostEditKeepsExistingTags() {
+        Post post = post(1L, 10L, 5L, Post.STATUS_PUBLISHED);
+        stubPostUpdate(post);
+
+        postService.update(1L, 10L, new PostUpdateRequest("Post title", "body", 5L, List.of("Java"), true));
+
+        // 已发布编辑：保留集合取自替换前的关联，停用标签不会被误判成新选标签
+        verify(tagService).findOrCreateByNames(List.of("Java"), Set.of(3L));
+    }
+
+    @Test
+    void questionRejectedResubmitValidatesTagsAsNewContent() {
+        Question question = question(1L, 10L, 5L, Question.STATUS_REJECTED);
+        stubQuestionUpdate(question);
+
+        questionService.update(1L, 10L, new QuestionUpdateRequest("Question title", "body", 5L,
+                List.of("Java")));
+
+        verify(tagService).findOrCreateRefs(List.of("Java"), Set.of());
+    }
+
+    @Test
+    void publishedQuestionEditKeepsExistingTags() {
+        Question question = question(1L, 10L, 5L, Question.STATUS_PUBLISHED);
+        stubQuestionUpdate(question);
+
+        questionService.update(1L, 10L, new QuestionUpdateRequest("Question title", "body", 5L,
+                List.of("Java")));
+
+        verify(tagService).findOrCreateRefs(List.of("Java"), Set.of(3L));
+    }
+
+    /** 帖子 update 的公共桩：取行 / 锁行 / 板块 / 标签解析 / 详情组装 */
+    private void stubPostUpdate(Post post) {
+        Tag java = new Tag();
+        java.setId(3L);
+        java.setName("Java");
+        when(postMapper.selectById(1L)).thenReturn(post);
+        when(postMapper.selectByIdForUpdate(1L)).thenReturn(post);
+        when(boardService.findByIds(any())).thenReturn(Map.of(5L, board(5L, true)));
+        when(tagService.findOrCreateByNames(any(), any())).thenReturn(List.of(java));
+    }
+
+    /** 问题 update 的公共桩：取行 / 锁行 / 板块 / 现有标签关联 / 标签解析 / 详情组装 */
+    private void stubQuestionUpdate(Question question) {
+        QuestionTag relation = new QuestionTag();
+        relation.setId(1L);
+        relation.setQuestionId(1L);
+        relation.setTagId(3L);
+        TagRef java = new TagRef(3L, "Java");
+        when(questionMapper.selectById(1L)).thenReturn(question);
+        when(questionMapper.selectByIdForUpdate(1L)).thenReturn(question);
+        when(questionTagMapper.selectList(any())).thenReturn(List.of(relation));
+        when(tagService.findRefsByIds(any())).thenReturn(Map.of(3L, java));
+        when(tagService.findOrCreateRefs(any(), any())).thenReturn(List.of(java));
+        when(boardService.findRefsByIds(any())).thenReturn(Map.of(5L, new BoardRef(5L, "backend", "Backend", 1)));
     }
 
     private static PostCreateRequest publishRequest() {

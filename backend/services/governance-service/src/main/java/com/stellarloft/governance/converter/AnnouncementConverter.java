@@ -12,16 +12,21 @@ public final class AnnouncementConverter {
     private AnnouncementConverter() {
     }
 
+    /**
+     * 公开列表项（游客骨架）：isRead / acknowledged 恒为 null，登录用户的状态
+     * 由 {@link AnnouncementReadConverter#withUserState} 在内存拼装。
+     */
     public static AnnouncementListItem toListItem(Announcement announcement) {
         return new AnnouncementListItem(announcement.getId(), announcement.getTitle(), announcement.getSummary(),
                 announcement.getLevel(), isPinned(announcement), announcement.getPublishedAt(),
-                announcement.getCreatedAt());
+                announcement.getCreatedAt(), null, null);
     }
 
+    /** 公开详情（游客骨架）：isRead / acknowledged 恒为 null，拼装语义同上 */
     public static AnnouncementDetail toDetail(Announcement announcement) {
         return new AnnouncementDetail(announcement.getId(), announcement.getTitle(), announcement.getSummary(),
                 announcement.getLevel(), isPinned(announcement), announcement.getPublishedAt(),
-                announcement.getCreatedAt(), announcement.getContentMd());
+                announcement.getCreatedAt(), announcement.getContentMd(), null, null);
     }
 
     public static AdminAnnouncementItem toAdminItem(Announcement announcement, UserBrief author) {
@@ -30,7 +35,8 @@ public final class AnnouncementConverter {
                 : new AdminAnnouncementItem.Author(author.id(), nicknameOf(author));
         return new AdminAnnouncementItem(announcement.getId(), announcement.getTitle(), announcement.getSummary(),
                 announcement.getLevel(), announcement.getStatus(), isPinned(announcement),
-                announcement.getPublishedAt(), announcement.getCreatedAt(), announcement.getUpdatedAt(),
+                announcement.getPublishedAt(), announcement.getScheduledPublishAt(), announcement.getForcePopup(),
+                announcement.getPopupExpiresAt(), announcement.getCreatedAt(), announcement.getUpdatedAt(),
                 announcement.getContentMd(), authorSummary);
     }
 

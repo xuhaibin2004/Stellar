@@ -16,6 +16,13 @@ import org.springframework.context.annotation.Configuration;
  * 与其他 common-web 配置类同处 {@code com.stellarloft.common.config}，由各服务启动类的
  * {@code scanBasePackages} 包含 {@code com.stellarloft.common} 时生效；
  * 服务若已有同类型 Bean，本装配自动让位（{@code @ConditionalOnMissingBean}）。
+ *
+ * <p><b>本类只负责「静态基线」这一层</b>：把环境变量解析成词条。动态词库的拉取、合并与热替换
+ * 由 {@code com.stellarloft.common.lexicon.SensitiveLexiconConfiguration} 装配
+ * （协调器 + 发布器 + 弹性订阅管理器），两层的契约是同一个 {@link SensitiveWordMatcher} 实例——
+ * 动态引擎拿到内核后调用 {@code updateDynamicRules} 整体替换动态规则，静态基线始终保持不动。
+ * 因此<b>本类的生产代码不需要为动态词库做任何改动</b>：没有服务注册快照拉取实现时，
+ * 行为与动态词库上线前逐字节一致。
  */
 @Configuration(proxyBeanMethods = false)
 public class SensitiveWordMatcherConfiguration {

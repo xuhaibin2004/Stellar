@@ -38,5 +38,11 @@ public class ReputationLog {
     /** 目标内容 ID；无目标为 NULL */
     private Long targetId;
 
+    /** 操作人用户 ID；自动声望事件为 NULL，仅 ADMIN_ADJUST 写入（V48 新增，公开明细严禁返回） */
+    private Long operatorId;
+
+    /** 管理员人工调分原因；自动声望事件为 NULL（V48 新增，公开明细严禁返回） */
+    private String reason;
+
     private LocalDateTime createdAt;
 }

@@ -107,8 +107,10 @@ public class UserController {
 
     @Operation(summary = "按用户名查公开摘要", description = "游客可访问；@ 链接跳转用；不返回敏感字段")
     @GetMapping("/by-username/{username}")
-    public ApiResponse<UserBrief> byUsername(@PathVariable("username") String username) {
-        return ApiResponse.ok(userService.findPublicBriefByUsername(username));
+    public ApiResponse<UserBrief> byUsername(@PathVariable("username") String username,
+                                             @AuthenticationPrincipal AuthPrincipal currentUser) {
+        return ApiResponse.ok(userService.findPublicBriefByUsername(username,
+                currentUser == null ? null : currentUser.userId()));
     }
 
     @Operation(summary = "公开个人主页", description = "游客可访问；不返回 email / phone / status 等敏感字段；带 token 时返回 followed")

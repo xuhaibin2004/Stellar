@@ -29,6 +29,20 @@ public record AdminLogItem(
         String detail,
 
         @Schema(description = "操作时间")
-        LocalDateTime createdAt
+        LocalDateTime createdAt,
+
+        @Schema(description = "执行状态：SUCCESS / FAILED / UNKNOWN（对账任务标记）", nullable = true)
+        String status,
+
+        @Schema(description = "失败 / 未知原因（仅 FAILED / UNKNOWN 非空，脱敏截断 255）", nullable = true)
+        String error
 ) {
+
+    /**
+     * 兼容既有 7 参调用方（含导出 CSV 的旧消费语义）：默认 {@code status=SUCCESS}、{@code error=null}。
+     */
+    public AdminLogItem(Long id, AdminReportItem.UserSummary operator, String action, String targetType,
+            Long targetId, String detail, LocalDateTime createdAt) {
+        this(id, operator, action, targetType, targetId, detail, createdAt, "SUCCESS", null);
+    }
 }

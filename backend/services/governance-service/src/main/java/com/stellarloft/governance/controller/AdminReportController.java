@@ -5,6 +5,8 @@ import com.stellarloft.common.api.BizException;
 import com.stellarloft.common.api.ErrorCode;
 import com.stellarloft.common.api.PageResult;
 import com.stellarloft.governance.vo.AdminReportItem;
+import com.stellarloft.governance.dto.BatchOperationResponse;
+import com.stellarloft.governance.dto.BatchResolveReportRequest;
 import com.stellarloft.governance.dto.ResolveReportRequest;
 import com.stellarloft.governance.service.ReportService;
 import com.stellarloft.governance.domain.service.ReportStatus;
@@ -68,12 +70,20 @@ public class AdminReportController {
         return ApiResponse.ok(reportService.getAdminItem(id));
     }
 
-    @Operation(summary = "处理举报", description = "受理 / 驳回；仅 PENDING 可处理，已处理 409/20005；不自动处置内容")
+    @Operation(summary = "处理举报", description = "受理 / 驳回；可选 targetAction 目标处置与同目标 PENDING 自动收敛（convergeSameTarget 默认 true）；已处理 409/20005")
     @PostMapping("/{id}/resolve")
     public ApiResponse<AdminReportItem> resolve(
             @PathVariable("id") @Positive(message = "举报 ID 不合法") Long id,
             @Valid @RequestBody ResolveReportRequest request,
             @AuthenticationPrincipal AuthPrincipal currentUser) {
         return ApiResponse.ok(reportService.resolve(currentUser.userId(), id, request));
+    }
+
+    @Operation(summary = "批量处理举报", description = "≤50 条统一受理/驳回；批内被前序自动收敛的工单记 CONVERGED 不报 409；被批外抢先的记 CONFLICT")
+    @PostMapping("/batch-resolve")
+    public ApiResponse<BatchOperationResponse> batchResolve(
+            @Valid @RequestBody BatchResolveReportRequest request,
+            @AuthenticationPrincipal AuthPrincipal currentUser) {
+        return ApiResponse.ok(reportService.batchResolve(currentUser.userId(), request));
     }
 }

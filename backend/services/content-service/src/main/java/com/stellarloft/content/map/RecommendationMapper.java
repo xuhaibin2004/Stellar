@@ -137,12 +137,8 @@ public interface RecommendationMapper {
                                           @Param("since") LocalDateTime since,
                                           @Param("limit") int limit);
 
-    /** 我拉黑的作者 ID 列表（拉黑是单向的：只排除「我拉黑的人」）。 */
-    @Select("SELECT blocked_id FROM t_user_block WHERE blocker_id = #{userId}")
-    List<Long> findBlockedIds(@Param("userId") Long userId);
-
     /**
-     * 相关推荐候选（同板块 OR 共享标签，近 180 天）。公开内容：不按 viewer 过滤、不涉及拉黑；
+     * 相关推荐候选（同板块 OR 共享标签，近 180 天）。登录态按双向拉黑关系排除作者；
      * 排序与最终截断由 Java 打分决定，SQL 先按时间取 100 条。
      */
     @Select("""
@@ -162,6 +158,12 @@ public interface RecommendationMapper {
                   AND au.status IN ('BANNED','DISABLED'))
               AND p.published_at &gt;= #{since}
               AND p.id &lt;&gt; #{postId}
+              <if test="blockedIds != null and blockedIds.size() > 0">
+                AND p.author_id NOT IN
+                <foreach collection="blockedIds" item="blockedId" open="(" separator="," close=")">
+                  #{blockedId}
+                </foreach>
+              </if>
               AND (
                 p.board_id = #{boardId}
                 <if test="tagIds != null and tagIds.size() > 0">
@@ -182,6 +184,7 @@ public interface RecommendationMapper {
                                                       @Param("boardId") Long boardId,
                                                       @Param("tagIds") List<Long> tagIds,
                                                       @Param("since") LocalDateTime since,
+                                                      @Param("blockedIds") List<Long> blockedIds,
                                                       @Param("limit") int limit);
 
     /** 相关推荐的源帖（不校验 status：草稿 / 待审 / 驳回 / 隐藏由 Service 统一 404）。 */

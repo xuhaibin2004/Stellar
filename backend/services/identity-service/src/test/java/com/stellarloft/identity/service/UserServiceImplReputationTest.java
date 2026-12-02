@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.stellarloft.common.cache.UserSnapshotCache;
 import com.stellarloft.identity.api.ReputationAction;
+import com.stellarloft.identity.domain.service.SensitiveContentGuard;
 import com.stellarloft.identity.entity.Badge;
 import com.stellarloft.identity.entity.ReputationLog;
 import com.stellarloft.identity.entity.User;
@@ -72,7 +73,8 @@ class UserServiceImplReputationTest {
                 mock(BlockService.class),
                 mock(UserTokenService.class),
                 userSnapshotCache,
-                mock(UserPunishmentExpiryService.class));
+                mock(UserPunishmentExpiryService.class),
+                mock(SensitiveContentGuard.class));
     }
 
     @Test
@@ -115,7 +117,9 @@ class UserServiceImplReputationTest {
         PlatformTransactionManager txManager = mock(PlatformTransactionManager.class);
         when(txManager.getTransaction(any())).thenReturn(new SimpleTransactionStatus());
         BadgeServiceImpl realBadgeService = new BadgeServiceImpl(
-                badgeMapper, userBadgeMapper, userMapper, badgePublisher, new TransactionTemplate(txManager));
+                badgeMapper, userBadgeMapper, userMapper, mock(BlockService.class),
+                badgePublisher, new TransactionTemplate(txManager),
+                mock(com.stellarloft.moderation.api.AuditRecorder.class));
 
         User user = new User();
         user.setId(10L);

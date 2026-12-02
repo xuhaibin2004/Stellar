@@ -35,6 +35,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -50,6 +51,7 @@ class CommentAuthorVisibilityTest {
     private List<Comment> pageRecords = List.of();
     private CommentMapper commentMapper;
     private PostService postService;
+    private UserFacade userFacade;
     private CommentServiceImpl service;
 
     @BeforeAll
@@ -62,7 +64,9 @@ class CommentAuthorVisibilityTest {
     void setUp() {
         commentMapper = mock(CommentMapper.class);
         postService = mock(PostService.class);
+        userFacade = mock(UserFacade.class);
         when(postService.requirePublishedRef(1L)).thenReturn(new PostRef(1L, 2L, "t", false));
+        when(userFacade.listBlockedRelationIds(any())).thenReturn(List.of());
         when(commentMapper.selectPage(any(), any())).thenAnswer(inv -> {
             Page<Comment> page = inv.getArgument(0);
             executed.add(inv.getArgument(1));
@@ -75,7 +79,7 @@ class CommentAuthorVisibilityTest {
         });
         PlatformTransactionManager txManager = mock(PlatformTransactionManager.class);
         when(txManager.getTransaction(any())).thenReturn(new SimpleTransactionStatus());
-        service = new CommentServiceImpl(commentMapper, postService, mock(UserFacade.class),
+        service = new CommentServiceImpl(commentMapper, postService, userFacade,
                 mock(CommentRateLimiter.class), mock(ApplicationEventPublisher.class),
                 mock(SensitiveContentGuard.class), mock(MentionService.class),
                 mock(CommentVoteMapper.class), new TransactionTemplate(txManager),
@@ -138,6 +142,70 @@ class CommentAuthorVisibilityTest {
         assertThat(captor.getAllValues()).hasSize(2).allSatisfy(wrapper ->
                 assertThat(wrapper.getSqlSegment())
                         .contains("NOT EXISTS (SELECT 1 FROM t_user u WHERE u.id = author_id"));
+    }
+
+    @Test
+    void rootCommentPageExcludesBlockedAuthors() {
+        when(userFacade.listBlockedRelationIds(7L)).thenReturn(List.of(99L));
+
+        service.pageRootComments(1L, 1, 10, "newest", 7L);
+
+        Wrapper<Comment> wrapper = executed.get(0);
+        assertThat(wrapper.getSqlSegment()).contains("author_id NOT IN");
+        assertThat(params(wrapper)).containsValue(99L);
+    }
+
+    @Test
+    void prefetchedRepliesExcludeBlockedAuthorsAndReplyCountUsesFilteredRows() {
+        Comment root = new Comment();
+        root.setId(100L);
+        root.setPostId(1L);
+        root.setAuthorId(3L);
+        root.setContent("root");
+        pageRecords = List.of(root);
+
+        Comment visibleReply = new Comment();
+        visibleReply.setId(200L);
+        visibleReply.setRootId(100L);
+        visibleReply.setPostId(1L);
+        visibleReply.setAuthorId(4L);
+        visibleReply.setContent("visible");
+        // 模拟 SQL 已过滤掉互黑作者：只返回可见回复
+        when(commentMapper.selectList(any())).thenReturn(List.of(visibleReply));
+        when(userFacade.listBlockedRelationIds(7L)).thenReturn(List.of(99L));
+
+        var page = service.pageRootComments(1L, 1, 10, "newest", 7L);
+
+        ArgumentCaptor<Wrapper<Comment>> captor = captor();
+        verify(commentMapper, atLeastOnce()).selectList(captor.capture());
+        assertThat(captor.getValue().getSqlSegment()).contains("author_id NOT IN");
+        assertThat(params(captor.getValue())).containsValue(99L);
+        assertThat(page.list()).hasSize(1);
+        assertThat(page.list().get(0).replyCount()).isEqualTo(1);
+        assertThat(page.list().get(0).replies()).extracting(comment -> comment.id()).containsExactly(200L);
+    }
+
+    @Test
+    void replyPageReturnsEmptyWhenRootAuthorIsBlocked() {
+        Comment root = new Comment();
+        root.setId(100L);
+        root.setPostId(1L);
+        root.setAuthorId(99L);
+        when(commentMapper.selectById(100L)).thenReturn(root);
+        when(userFacade.listBlockedRelationIds(7L)).thenReturn(List.of(99L));
+
+        var page = service.pageReplies(100L, 1, 10, 7L);
+
+        assertThat(page.list()).isEmpty();
+        assertThat(page.total()).isZero();
+        verify(commentMapper, never()).selectPage(any(), any());
+    }
+
+    @Test
+    void anonymousViewerDoesNotQueryBlockedRelations() {
+        service.pageRootComments(1L, 1, 10, "newest", null);
+
+        verify(userFacade, never()).listBlockedRelationIds(any());
     }
 
     @SuppressWarnings("unchecked")
