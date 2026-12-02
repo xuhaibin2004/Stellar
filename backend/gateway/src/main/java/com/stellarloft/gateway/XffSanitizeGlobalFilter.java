@@ -16,7 +16,6 @@ import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.net.UnknownHostException;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -49,6 +48,16 @@ public class XffSanitizeGlobalFilter implements GlobalFilter, Ordered {
     private static final String X_REAL_IP = "X-Real-IP";
 
     private static final int MAX_FORWARDED_HOPS = 20;
+    /** 单段 token 的长度上限（含引号 / 方括号 / 空白）；超出必然不是合法 IP，直接跳过不分配字符串 */
+    private static final int MAX_IP_TOKEN_LENGTH = 64;
+    /**
+     * 单次请求最多检查的 XFF 段数硬上限。
+     *
+     * <p>没有这个上限时，恶意客户端塞入几十万个逗号段就能让网关做几十万次
+     * {@code split} / {@code normalizeIp}（其中 IPv6 分支还会走 {@code InetAddress.getByName}），
+     * 属于廉价的 CPU 放大攻击。正常代理链远小于 10 跳，256 段足够。
+     */
+    private static final int MAX_SCANNED_SEGMENTS = 256;
     private static final int MAX_IP_LENGTH = 45;
     private static final int MAX_HOST_LENGTH = 253;
 
@@ -126,35 +135,67 @@ public class XffSanitizeGlobalFilter implements GlobalFilter, Ordered {
     /**
      * 仅当 TCP 对端命中可信代理正则时才解析入站 XFF，并从右向左取第一个非可信跳。
      * 对端不可信时完全忽略客户端提供的 XFF，避免伪造首段影响限流键。
+     *
+     * <p>解析方向与资源边界：XFF 是「客户端, 代理1, 代理2 …」的追加顺序，越靠右越接近本网关、
+     * 也越可信，因此<b>从最后一个 header 的最后一个逗号段开始反向扫描</b>，而不是先
+     * {@code split(",")} 收集全量再回看：
+     * <ul>
+     *   <li>遇到第一个非可信有效跳立即短路返回（正常请求只需解析 1–2 段）；</li>
+     *   <li>最多解析 {@value #MAX_FORWARDED_HOPS} 个有效跳，超出窗口后不再解析，直接返回窗口内最左的有效跳
+     *       （与「全可信时取最左跳」的语义一致）；</li>
+     *   <li>最多检查 {@value #MAX_SCANNED_SEGMENTS} 段（含非法段），防止超长 header 触发
+     *       无界的字符串切分与正则/InetAddress 解析。</li>
+     * </ul>
+     * 任一上限触发时返回的都是「已确认可信」的跳或 TCP 对端，绝不会把未校验的伪造值写进转发头。
      */
     private String resolveClientIp(ServerHttpRequest request, String peerIp) {
         List<String> headerValues = request.getHeaders().get(X_FORWARDED_FOR);
         if (headerValues == null || headerValues.isEmpty()) {
             return peerIp;
         }
-        List<String> hops = new ArrayList<>();
-        for (String headerValue : headerValues) {
+        int parsedHops = 0;
+        int scannedSegments = 0;
+        // 窗口内最左（最早）的有效跳：当 20 跳全为可信代理时作为兜底返回
+        String windowEdge = null;
+        for (int h = headerValues.size() - 1; h >= 0; h--) {
+            String headerValue = headerValues.get(h);
             if (!StringUtils.hasText(headerValue)) {
                 continue;
             }
-            for (String token : headerValue.split(",")) {
-                String ip = normalizeIp(token);
-                if (ip != null) {
-                    hops.add(ip);
+            int end = headerValue.length();
+            while (end > 0) {
+                int comma = headerValue.lastIndexOf(',', end - 1);
+                int start = comma + 1;
+                int length = end - start;
+                end = comma;
+                if (length == 0) {
+                    continue;
                 }
+                if (++scannedSegments > MAX_SCANNED_SEGMENTS) {
+                    // 段数超限：只可能是恶意构造，返回已确认可信的跳（windowEdge 可能为 null）
+                    return windowEdge == null ? peerIp : windowEdge;
+                }
+                if (length > MAX_IP_TOKEN_LENGTH) {
+                    // 超长段必然不是合法 IP，跳过且不为它分配子串
+                    continue;
+                }
+                String ip = normalizeIp(headerValue.substring(start, start + length));
+                if (ip == null) {
+                    continue;
+                }
+                if (parsedHops >= MAX_FORWARDED_HOPS) {
+                    // 已看满 20 个有效跳，windowEdge 就是窗口最左跳
+                    return windowEdge;
+                }
+                parsedHops++;
+                if (!isTrusted(ip)) {
+                    // 从右往左第一个非可信跳即真实客户端，立即短路
+                    return ip;
+                }
+                windowEdge = ip;
             }
         }
-        if (hops.isEmpty()) {
-            return peerIp;
-        }
-        int start = Math.max(0, hops.size() - MAX_FORWARDED_HOPS);
-        for (int i = hops.size() - 1; i >= start; i--) {
-            String hop = hops.get(i);
-            if (!isTrusted(hop)) {
-                return hop;
-            }
-        }
-        return hops.get(start);
+        return windowEdge == null ? peerIp : windowEdge;
     }
 
     private ParsedHost resolveForwardedHost(ServerHttpRequest request,

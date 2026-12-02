@@ -73,10 +73,10 @@ common-api  ──┤
 
 `gateway` 是独立聚合模块，应用名 `stellar-gateway`，默认端口 `8080`，保持纯 WebFlux：
 
-- Nacos 服务发现 / 配置：`NACOS_ADDR`（默认 `175.24.132.52:8848`）、`NACOS_NAMESPACE`（默认 `public`）、
+- Nacos 服务发现 / 配置：`NACOS_ADDR`（**必填**，`cloud` profile 无默认值）、`NACOS_NAMESPACE`（默认 `public`）、
   `NACOS_USERNAME` / `NACOS_PASSWORD`（默认见「中间件」一节）
 - Sentinel 网关流控：`gw-api` / `gw-flow` 两个 Nacos 数据源（与 Nacos 配置共用 `NACOS_NAMESPACE`），当 Nacos 未下发规则时自动回退加载 `gateway/src/main/resources/sentinel/` 基线 JSON（Nacos 推送后自动覆盖）；限流返回 HTTP 429 + 统一 JSON
-- 全局 CORS：`http://localhost:5173`、`http://127.0.0.1:5173`，允许 credentials
+- 全局 CORS：来源由 `STELLAR_CORS_ALLOWED_ORIGINS` 注入（默认 `http://localhost:5173,http://127.0.0.1:5173`），允许 credentials
 - 默认过滤器：`DedupeResponseHeader=Access-Control-Allow-Origin Access-Control-Allow-Credentials Vary, RETAIN_UNIQUE`
 - 可信代理：`spring.cloud.gateway.server.webflux.trusted-proxies` 必填（默认 loopback / RFC1918 / link-local / CGNAT / IPv6 ULA·link-local），生产用 `STELLAR_TRUSTED_PROXIES` 覆盖；未配置或配成 `.*` 会启动失败
 - 内置转发头：`forwarded.enabled=false`，`x-forwarded.{for,host,proto,port,prefix}-enabled=false`；保留 `x-forwarded.enabled` 默认 true，避免 Gateway 4.3.5 重新注册 `RemoveXForwardedHeadersFilter`
@@ -165,7 +165,8 @@ common-api  ──┤
 
 - **归属**：identity 只写 `uploads/avatars/**`，content 只写 `uploads/posts/**`；网关把
   `/uploads/avatars/**` 路由到 identity，其余 `/uploads/**` 路由到 content。identity 仅匿名放行
-  `GET/HEAD /uploads/avatars/**`，帖子配图仍由 content 的 `SecurityConfig` 控制。
+  `GET/HEAD /uploads/avatars/**`，帖子配图由 content 的 `SecurityConfig` 独立放行 `GET/HEAD /uploads/**`
+  （浏览器 `<img>` 不带 `Authorization`）；两边的写方法（`POST`/`DELETE` 等）都必须认证。
 - **多实例**：`STELLAR_UPLOAD_DIR` 必须是所有 identity/content 副本共享的**绝对路径**（NFS、EFS、
   CephFS 等），并保证各服务进程对同一目录有读写权限。使用本地相对目录（默认 `./uploads`）只适用于
   单实例；多副本会因文件只落在其中一台而出现随机 404。
@@ -534,13 +535,19 @@ Outbox 参数默认值：`dispatch-interval-ms=2000`、`batch-size=50`、`max-at
 
 ## 中间件
 
-默认 `dev` profile 指向本机中间件（MySQL `root/123456`、本地 Redis、本地 Nacos）；云端环境 `175.24.132.52` 的密码不写入源码——`application-cloud.yml` 的默认值统一引用环境变量 `MiddlewarePassword`。生产使用 `SPRING_PROFILES_ACTIVE=cloud` 并注入生产密钥；`dev,cloud` 仅用于本地联调，密钥守卫仍按生产口径校验。部署机需注入 `MiddlewarePassword`，或用下表环境变量按中间件分别覆盖：
+默认 `dev` profile 指向本机中间件（MySQL `root/123456`、本地 Redis、本地 Nacos）；`application-cloud.yml` 不保留任何默认地址与默认账号（不含公网 IP / `root` / `useSSL=false`），连接信息必须由部署环境显式注入，缺失即启动失败。生产使用 `SPRING_PROFILES_ACTIVE=cloud` 并注入生产密钥；`dev,cloud` 仅用于本地联调，密钥守卫仍按生产口径校验。密码可统一注入 `MiddlewarePassword`，或用下表环境变量按中间件分别覆盖：
 
 | 中间件 | 默认地址（`dev`） | 账号 | 密码配置项 | 覆盖用环境变量 |
 |---|---|---|---|---|
 | MySQL | `127.0.0.1:3306/stellarloft` | `root` | `spring.datasource.password`（默认 `123456`） | `STELLAR_DB_URL` / `STELLAR_DB_USERNAME` / `STELLAR_DB_PASSWORD` |
 | Redis | `127.0.0.1:6379`（db 0） | 无 | `spring.data.redis.password`（默认空） | `REDIS_HOST` / `REDIS_PORT` / `REDIS_PASSWORD` / `REDIS_DATABASE` |
 | Nacos | `127.0.0.1:8848` | `nacos` | `spring.cloud.nacos.*.password`（默认空） | `NACOS_ADDR` / `NACOS_USERNAME` / `NACOS_PASSWORD` / `NACOS_IP` |
+
+`cloud` profile 启动前**必须**注入 `STELLAR_DB_URL`、`STELLAR_DB_USERNAME`、`REDIS_HOST`、`NACOS_ADDR`
+（content / identity 还需 `STELLAR_DB_READ_URL` 或回退到 `STELLAR_DB_URL`），以及网关与 5 个业务服务共用的
+`STELLAR_CORS_ALLOWED_ORIGINS`。该 profile 同时通过 `springdoc.api-docs.enabled=false` /
+`springdoc.swagger-ui.enabled=false` 关闭 OpenAPI，安全链在开关关闭时也不再放行 `/v3/api-docs/**`、
+`/swagger-ui/**`，形成「配置 + 安全链」双保险。
 
 过渡期 5 个服务统一共享 `stellarloft` 库，表结构由 `content-service` 的 Flyway（V1–V53）统一迁移（其余 4 个服务关闭 `flyway.enabled`），JDBC URL 带 `createDatabaseIfNotExist=true`。各服务已排除 `UserDetailsServiceAutoConfiguration` 避免生成临时密码警告，并屏蔽常见 TUN 虚拟网卡（`Mihomo` / `utun.*` / `tun.*`）干扰 Nacos 选址。V34 新增 `t_event_outbox` / `t_event_inbox`，并给 `t_moderation_log` 增加 `status` / `error` 与状态索引。V40 把 `t_email_outbox.user_id` 放宽为可空：注册验证码在账号创建前发出，没有用户行。V41 给 `t_user.muted_until` 加索引（`idx_user_muted_until`），支撑每分钟的到期禁言扫描。V42 给 `t_user_block` 增加 `(blocked_id, blocker_id)` 覆盖索引与 `(blocker_id, created_at, id)` 分页索引（替换旧 `idx_blocked`）。V43 更新 `t_user_block` 表注释，明确单向记录、双向全局阻断社交写互动与登录态读隔离。V51 引入标签治理：`t_tag` 增 `is_active` / `description` / `updated_at` 与 `idx_tag_active_hot`，并新建别名表 `t_tag_alias`（见下节）。V52 引入标签关注：`t_tag` 增 `follower_count`，并新建关注关系表 `t_tag_follow`（见「标签关注（V52）」）。V53 引入动态敏感词词库：新建 `t_sensitive_word`（归一化列唯一键）与单行版本表 `t_sensitive_word_meta`（见「动态敏感词词库（V53）」）。
 

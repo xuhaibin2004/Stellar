@@ -115,6 +115,11 @@ public interface UserMapper extends BaseMapper<User> {
      * 注销匿名化：先清 PII 并释放唯一键，再由调用方在同一事务里逻辑删除。
      * V1 限定 password_hash NOT NULL，因此置空串；登录匹配空串必然失败。
      * 原生 UPDATE 不携带 @TableLogic 过滤，这里显式要求行仍存活。
+     *
+     * <p>除 PII 外还必须复位「权限 / 状态 / 认证痕迹」：脱敏后的行若保留
+     * {@code role=ADMIN|MODERATOR}、{@code status=ACTIVE}、{@code email_verified_at} 或
+     * {@code deletion_frozen_at}，等于留下一个可被误用的高权限残留账号（或让下游把已注销用户
+     * 当成「仍在注销冻结期」而反复走确认流程）。
      */
     @Update("UPDATE t_user SET email = NULL, phone = NULL, "
             + "totp_secret = NULL, totp_enabled_at = NULL, totp_last_used_step = NULL, "
@@ -122,6 +127,7 @@ public interface UserMapper extends BaseMapper<User> {
             + "avatar_url = NULL, bio = NULL, password_hash = '', nickname = '已注销用户', "
             + "username = CONCAT('deleted_', #{userId}), "
             + "banned_until = NULL, muted_until = NULL, punish_reason = NULL, "
+            + "email_verified_at = NULL, role = 'USER', status = 'DISABLED', deletion_frozen_at = NULL, "
             + "post_count = 0, answer_count = 0, question_count = 0, like_received_count = 0, "
             + "follower_count = 0, following_count = 0, reputation = 0 "
             + "WHERE id = #{userId} AND deleted = 0")

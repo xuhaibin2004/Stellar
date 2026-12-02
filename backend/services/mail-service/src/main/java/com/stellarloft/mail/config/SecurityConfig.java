@@ -2,7 +2,9 @@ package com.stellarloft.mail.config;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.stellarloft.security.InternalTokenFilter;
+import jakarta.servlet.DispatcherType;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -37,6 +39,10 @@ public class SecurityConfig {
     private final MailInternalProperties internalProperties;
     private final ObjectMapper objectMapper;
 
+    /** 与 {@code springdoc.api-docs.enabled} 同口径：cloud 关闭 OpenAPI 后安全链同步收口 */
+    @Value("${springdoc.api-docs.enabled:true}")
+    private boolean apiDocsEnabled;
+
     @Bean
     public SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
         InternalTokenFilter internalTokenFilter =
@@ -47,17 +53,26 @@ public class SecurityConfig {
                 .sessionManagement(sm -> sm.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .formLogin(AbstractHttpConfigurer::disable)
                 .httpBasic(AbstractHttpConfigurer::disable)
-                .authorizeHttpRequests(auth -> auth
-                        .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
-                        .requestMatchers(HttpMethod.GET, "/actuator/health", "/actuator/health/**").permitAll()
-                        .requestMatchers("/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll()
-                        .requestMatchers("/internal/**").permitAll()
-                        .requestMatchers(HttpMethod.GET, "/api/emails/unsubscribe").permitAll()
-                        .requestMatchers(HttpMethod.POST, "/api/emails/unsubscribe").permitAll()
-                        .requestMatchers(HttpMethod.POST, "/api/emails/one-click-unsubscribe").permitAll()
-                        .requestMatchers("/api/emails/**").authenticated()
-                        .requestMatchers("/api/admin/**").hasAnyRole("MODERATOR", "ADMIN")
-                        .anyRequest().authenticated())
+                .authorizeHttpRequests(auth -> {
+                    auth
+                            // 容器把异常转发到 /error 时是 ERROR 分发，STATELESS 不保留 SecurityContext，
+                            // 不放行会把内部错误页二次改写成 401（与 notification / governance 口径一致）
+                            .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
+                            .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
+                            .requestMatchers(HttpMethod.GET, "/actuator/health", "/actuator/health/**").permitAll()
+                            .requestMatchers("/internal/**").permitAll()
+                            .requestMatchers(HttpMethod.GET, "/api/emails/unsubscribe").permitAll()
+                            .requestMatchers(HttpMethod.POST, "/api/emails/unsubscribe").permitAll()
+                            .requestMatchers(HttpMethod.POST, "/api/emails/one-click-unsubscribe").permitAll()
+                            .requestMatchers("/api/emails/**").authenticated()
+                            .requestMatchers("/api/admin/**").hasAnyRole("MODERATOR", "ADMIN")
+                            .requestMatchers("/favicon.ico", "/error").permitAll();
+                    // 文档端点与 springdoc 开关同口径：cloud 关闭 api-docs 后不再放行
+                    if (apiDocsEnabled) {
+                        auth.requestMatchers("/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll();
+                    }
+                    auth.anyRequest().authenticated();
+                })
                 .exceptionHandling(eh -> eh
                         .authenticationEntryPoint(authenticationEntryPoint)
                         .accessDeniedHandler(accessDeniedHandler))

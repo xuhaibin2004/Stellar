@@ -45,7 +45,7 @@ public class RedisTokenRevocationStore implements TokenRevocationStore {
 
     @Override
     public void revokeAll(Long userId, Duration ttl) {
-        if (userId == null || ttl.isNegative() || ttl.isZero()) {
+        if (userId == null || ttl == null || ttl.isNegative() || ttl.isZero()) {
             return;
         }
         try {
@@ -78,7 +78,7 @@ public class RedisTokenRevocationStore implements TokenRevocationStore {
 
     @Override
     public void blacklist(String jti, Duration ttl) {
-        if (jti == null || ttl.isNegative() || ttl.isZero()) {
+        if (jti == null || ttl == null || ttl.isNegative() || ttl.isZero()) {
             return;
         }
         try {

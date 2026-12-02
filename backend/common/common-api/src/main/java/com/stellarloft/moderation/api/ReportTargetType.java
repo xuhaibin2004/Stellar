@@ -31,6 +31,10 @@ public final class ReportTargetType {
     }
 
     public static boolean isValid(String value) {
+        // List.of(...) 是不可变集合，contains(null) 会抛 NPE，必须先行判空
+        if (value == null) {
+            return false;
+        }
         return ALL.contains(value);
     }
 }

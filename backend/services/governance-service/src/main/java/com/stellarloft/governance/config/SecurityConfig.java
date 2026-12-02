@@ -41,6 +41,10 @@ public class SecurityConfig {
     @Value("${stellar.internal.token:}")
     private String internalToken;
 
+    /** 与 {@code springdoc.api-docs.enabled} 同口径：cloud 关闭 OpenAPI 后安全链同步收口 */
+    @Value("${springdoc.api-docs.enabled:true}")
+    private boolean apiDocsEnabled;
+
     @Bean
     public SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
         InternalTokenFilter internalTokenFilter = new InternalTokenFilter(() -> internalToken, objectMapper);
@@ -48,7 +52,8 @@ public class SecurityConfig {
                 .csrf(AbstractHttpConfigurer::disable)
                 .cors(cors -> cors.configurationSource(corsConfigurationSource))
                 .sessionManagement(sm -> sm.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
-                .authorizeHttpRequests(auth -> auth
+                .authorizeHttpRequests(auth -> {
+                    auth
                         .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
                         .requestMatchers(HttpMethod.GET, "/actuator/health", "/actuator/health/**").permitAll()
                         .requestMatchers("/internal/**").permitAll()
@@ -60,9 +65,13 @@ public class SecurityConfig {
                         .requestMatchers("/api/admin/**").hasAnyRole("MODERATOR", "ADMIN")
                         .requestMatchers(HttpMethod.POST, "/api/reports").authenticated()
                         .requestMatchers(HttpMethod.GET, "/api/reports/mine").authenticated()
-                        .requestMatchers("/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html",
-                                "/favicon.ico", "/error").permitAll()
-                        .anyRequest().authenticated())
+                        .requestMatchers("/favicon.ico", "/error").permitAll();
+                    // 文档端点与 springdoc 开关同口径：cloud 关闭 api-docs 后不再放行
+                    if (apiDocsEnabled) {
+                        auth.requestMatchers("/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll();
+                    }
+                    auth.anyRequest().authenticated();
+                })
                 .exceptionHandling(eh -> eh
                         .authenticationEntryPoint(authenticationEntryPoint)
                         .accessDeniedHandler(accessDeniedHandler))

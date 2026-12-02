@@ -99,6 +99,9 @@ stellar:
         keepalive-time: 300000
   redis:
     # true 使用云 Redis（限流共享 / JWT 即时吊销 / SSE 广播）；false 全部降级为单机内存实现
+    # 边界说明：业务服务默认 true（生产必须有 Redis 才能共享限流 / 吊销 / SSE 广播）；
+    # 单测与 @WebMvcTest 切片未加载 application.yml 时，InMemory* 侧 matchIfMissing=true
+    # 会自动降级为内存实现，不会因为缺配置而启动失败（不要把 Redis 侧改成 matchIfMissing）。
     enabled: ${STELLAR_REDIS_ENABLED:true}
   outbox:
     health-producers: [identity]
@@ -122,7 +125,9 @@ stellar:
     # 非 dev 环境必须独立配置 STELLAR_TOTP_KEY，否则启动失败——否则轮换 JWT secret 会让全站 2FA 种子不可解密。
     totp-key: ${STELLAR_TOTP_KEY:}
   cors:
-    allowed-origins: http://localhost:5173
+    # 允许的跨域来源：与网关 STELLAR_CORS_ALLOWED_ORIGINS 同源，支持逗号分隔多来源；
+    # 生产走同域 Nginx，不放开 *（配合 allowCredentials 必须是非通配的精确来源）
+    allowed-origins: ${STELLAR_CORS_ALLOWED_ORIGINS:http://localhost:5173,http://127.0.0.1:5173}
   internal:
     token: ${STELLAR_INTERNAL_TOKEN:}
   moderation:

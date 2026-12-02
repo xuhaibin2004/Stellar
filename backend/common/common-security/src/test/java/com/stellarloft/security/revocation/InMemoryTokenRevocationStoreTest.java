@@ -103,6 +103,17 @@ class InMemoryTokenRevocationStoreTest {
     }
 
     @Test
+    void nullTtlIsTreatedAsNoOpInsteadOfThrowingNpe() {
+        // 原实现在 ttl.isNegative() 处直接 NPE；吊销失败只应降级，不应炸掉调用方（登出 / 改密）
+        store.revokeAll(7L, null);
+        store.blacklist("jti-1", null);
+
+        assertThat(store.isBlacklisted("jti-1")).isFalse();
+        assertThat(store.isIssuedBeforeRevocation(7L, clock.instant().minus(Duration.ofMinutes(1)))).isFalse();
+        assertThat(store.size()).isZero();
+    }
+
+    @Test
     void expiredEntriesAreSweptWithoutReadingTheSameKeyAgain() {
         store.blacklist("jti-1", Duration.ofMinutes(1));
         store.revokeSession("session-1", Duration.ofMinutes(1));

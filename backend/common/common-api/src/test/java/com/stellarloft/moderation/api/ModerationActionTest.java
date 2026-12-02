@@ -190,6 +190,16 @@ class ModerationActionTest {
     }
 
     @Test
+    void nullActionIsRejectedWithoutThrowingNpe() {
+        // targetTypeOf(null) 原实现在 action.indexOf('_') 处抛 NPE；
+        // isValid(null) 原实现在 List.of(...).contains(null) 处抛 NPE（不可变集合拒绝 null）
+        assertThat(ModerationAction.targetTypeOf(null)).isNull();
+        assertThat(ModerationAction.isValid(null)).isFalse();
+        // 空筛选值是合法输入（= 不过滤），与 isValid 的语义不同
+        assertThat(ModerationAction.isValidFilter(null)).isTrue();
+    }
+
+    @Test
     void naiveFirstUnderscorePrefixWouldBreakSensitiveWordTargetType() {
         // 这条用例记录的是「为什么 targetTypeOf 必须有 SENSITIVE_WORD_ 特判」：
         // 目标类型自带下划线，按首个下划线切会得到 SENSITIVE —— 9 字符，塞得进 VARCHAR(16)，

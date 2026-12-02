@@ -51,4 +51,27 @@ class JacksonConfigTest {
         assertThat(withOffset).isEqualTo(LocalDateTime.of(2026, 11, 8, 12, 0, 0));
         assertThat(withoutOffset).isEqualTo(LocalDateTime.of(2026, 11, 8, 12, 0, 0));
     }
+
+    @Test
+    @DisplayName("UTC 输入按 Asia/Shanghai 换算，而不是丢弃偏移")
+    void utcInputIsConvertedToShanghai() throws Exception {
+        LocalDateTime utc = objectMapper.readValue("\"2026-12-01T00:00:00Z\"", LocalDateTime.class);
+
+        assertThat(utc).isEqualTo(LocalDateTime.of(2026, 12, 1, 8, 0, 0));
+    }
+
+    @Test
+    @DisplayName("非 +08:00 偏移按 Asia/Shanghai 换算")
+    void nonShanghaiOffsetIsConverted() throws Exception {
+        LocalDateTime tokyo = objectMapper.readValue("\"2026-12-01T09:00:00+09:00\"", LocalDateTime.class);
+
+        assertThat(tokyo).isEqualTo(LocalDateTime.of(2026, 12, 1, 8, 0, 0));
+    }
+
+    @Test
+    @DisplayName("空白输入返回 null")
+    void blankInputDeserializesToNull() throws Exception {
+        assertThat(objectMapper.readValue("\"\"", LocalDateTime.class)).isNull();
+        assertThat(objectMapper.readValue("\"   \"", LocalDateTime.class)).isNull();
+    }
 }

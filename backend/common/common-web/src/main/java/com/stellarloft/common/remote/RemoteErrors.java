@@ -34,7 +34,21 @@ public final class RemoteErrors {
                 JsonNode node = mapper.readTree(body);
                 JsonNode codeNode = node.get("code");
                 if (codeNode != null && codeNode.canConvertToInt()) {
-                    ErrorCode errorCode = ErrorCode.of(codeNode.asInt());
+                    int code = codeNode.asInt();
+                    // 非 2xx 却回了 code=0：远端包装层异常（如网关/代理插入了成功体），
+                    // 绝不能还原成 SUCCESS，否则上游会把失败当成功继续往下走。
+                    if (code == ErrorCode.SUCCESS.getCode()) {
+                        log.warn("内部服务返回非 2xx 但业务码为 SUCCESS，按内部错误处理: status={}", httpStatus);
+                        return new BizException(ErrorCode.INTERNAL_ERROR, "内部服务调用失败: HTTP " + httpStatus);
+                    }
+                    ErrorCode errorCode = ErrorCode.of(code);
+                    // 服务间 /internal/** 只由 X-Internal-Token 鉴权，不承载终端用户 JWT；
+                    // 这里的 401/10003 一定是内部令牌不一致，透传给前端会把正常登录用户踢下线。
+                    if (httpStatus == 401 || errorCode == ErrorCode.UNAUTHORIZED) {
+                        log.error("内部服务鉴权失败，疑似 X-Internal-Token 配置不一致: status={}, code={}",
+                                httpStatus, code);
+                        return new BizException(ErrorCode.INTERNAL_ERROR, "内部服务调用失败");
+                    }
                     JsonNode messageNode = node.get("message");
                     String message = messageNode != null && !messageNode.isNull() && !messageNode.asText().isBlank()
                             ? messageNode.asText()

@@ -16,6 +16,9 @@ public final class ImageTypes {
      * @return "jpeg" / "png" / "webp" / "gif"，无法识别时返回 null
      */
     public static String detect(InputStream inputStream) throws IOException {
+        if (inputStream == null) {
+            return null;
+        }
         byte[] header = inputStream.readNBytes(12);
         if (header.length < 3) {
             return null;
@@ -45,8 +48,12 @@ public final class ImageTypes {
         return null;
     }
 
-    /** 类型 → 文件扩展名 */
+    /** 类型 → 文件扩展名；未知类型（含 null）返回 null */
     public static String extensionOf(String imageType) {
+        if (imageType == null) {
+            // switch (null) 会直接抛 NPE，这里按「未知类型」处理
+            return null;
+        }
         return switch (imageType) {
             case "jpeg" -> "jpg";
             case "png" -> "png";

@@ -4,7 +4,9 @@ import com.stellarloft.common.api.ApiResponse;
 import com.stellarloft.common.api.BizException;
 import com.stellarloft.mail.api.AccountNoticeMailRequest;
 import com.stellarloft.mail.api.AccountTokenMailRequest;
+import com.stellarloft.mail.api.ClearSuppressionByEmailRequest;
 import com.stellarloft.mail.api.InternalDigestMailTriggerRequest;
+import com.stellarloft.mail.api.InternalMailTriggerRequest;
 import com.stellarloft.mail.api.MailEnqueueResult;
 import com.stellarloft.mail.api.RegistrationCodeMailRequest;
 import com.stellarloft.mail.dto.DigestMailTrigger;
@@ -141,5 +143,128 @@ class InternalMailControllerTest {
         assertThat(trigger.groups().get(0).linkPath()).isEqualTo("/questions/22?answerComment=44#answer-33");
         assertThat(trigger.groups().get(1).sampleContent()).isNull();
         assertThat(trigger.groups().get(1).linkPath()).isEqualTo("/reports/mine");
+    }
+
+    // ===== P2-3：契约 DTO 无注解，5 个端点必须显式拦截空字段，不能落到 switch/stream 抛 NPE =====
+
+    @Test
+    void accountTokenRejectsMissingPurposeInsteadOfThrowingNpe() {
+        assertThatThrownBy(() -> controller.sendAccountToken(new AccountTokenMailRequest(
+                null, 7L, "a@b.com", 10L, "https://example.test/reset", NOW, "k")))
+                .isInstanceOf(BizException.class)
+                .satisfies(e -> assertThat(((BizException) e).getErrorCode())
+                        .isEqualTo(com.stellarloft.common.api.ErrorCode.VALIDATION_FAILED));
+
+        verifyNoInteractions(accountMailService);
+    }
+
+    @Test
+    void accountTokenRejectsMissingIdentityFields() {
+        assertThatThrownBy(() -> controller.sendAccountToken(null)).isInstanceOf(BizException.class);
+        assertThatThrownBy(() -> controller.sendAccountToken(new AccountTokenMailRequest(
+                "RESET_PASSWORD", null, "a@b.com", 10L, "https://example.test/r", NOW, "k")))
+                .isInstanceOf(BizException.class);
+        assertThatThrownBy(() -> controller.sendAccountToken(new AccountTokenMailRequest(
+                "RESET_PASSWORD", 7L, "a@b.com", 0L, "https://example.test/r", NOW, "k")))
+                .isInstanceOf(BizException.class);
+        assertThatThrownBy(() -> controller.sendAccountToken(new AccountTokenMailRequest(
+                "RESET_PASSWORD", 7L, "a@b.com", 10L, " ", NOW, "k")))
+                .isInstanceOf(BizException.class);
+        assertThatThrownBy(() -> controller.sendAccountToken(new AccountTokenMailRequest(
+                "RESET_PASSWORD", 7L, "a@b.com", 10L, "https://example.test/r", null, "k")))
+                .isInstanceOf(BizException.class);
+        assertThatThrownBy(() -> controller.sendAccountToken(new AccountTokenMailRequest(
+                "RESET_PASSWORD", 7L, "a@b.com", 10L, "https://example.test/r", NOW, " ")))
+                .isInstanceOf(BizException.class);
+
+        verifyNoInteractions(accountMailService);
+    }
+
+    @Test
+    void accountNoticeRejectsMissingNoticeTypeInsteadOfThrowingNpe() {
+        assertThatThrownBy(() -> controller.sendAccountNotice(new AccountNoticeMailRequest(
+                null, 7L, "a@b.com", null, NOW, "k")))
+                .isInstanceOf(BizException.class)
+                .satisfies(e -> assertThat(((BizException) e).getErrorCode())
+                        .isEqualTo(com.stellarloft.common.api.ErrorCode.VALIDATION_FAILED));
+
+        assertThatThrownBy(() -> controller.sendAccountNotice(new AccountNoticeMailRequest(
+                "PASSWORD_CHANGED", 7L, "a@b.com", null, null, "k")))
+                .isInstanceOf(BizException.class);
+        assertThatThrownBy(() -> controller.sendAccountNotice(new AccountNoticeMailRequest(
+                "PASSWORD_CHANGED", 7L, "a@b.com", null, NOW, " ")))
+                .isInstanceOf(BizException.class);
+
+        verifyNoInteractions(accountMailService);
+    }
+
+    @Test
+    void accountNoticeStillSkipsWhenRecipientEmailIsAbsent() {
+        // 手机号 / 第三方账号可能没有邮箱：下游以 SKIPPED(EMPTY_EMAIL) 静默跳过，不能升级成 400
+        AccountNoticeMailRequest request = new AccountNoticeMailRequest(
+                "PASSWORD_CHANGED", 7L, null, null, NOW, "password:7");
+        when(accountMailService.sendPasswordChangedNotice(7L, null, NOW, "password:7"))
+                .thenReturn(MailEnqueueResult.skipped("EMPTY_EMAIL"));
+
+        ApiResponse<MailEnqueueResult> response = controller.sendAccountNotice(request);
+
+        assertThat(response.data().status()).isEqualTo("SKIPPED");
+        assertThat(response.data().reason()).isEqualTo("EMPTY_EMAIL");
+    }
+
+    @Test
+    void notificationEnqueueRejectsNullCategoryInsteadOfThrowingNpe() {
+        assertThatThrownBy(() -> controller.enqueueNotification(new InternalMailTriggerRequest(
+                7L, null, 34L, "有人回复了你", "/notifications")))
+                .isInstanceOf(BizException.class)
+                .satisfies(e -> assertThat(((BizException) e).getErrorCode())
+                        .isEqualTo(com.stellarloft.common.api.ErrorCode.VALIDATION_FAILED));
+
+        assertThatThrownBy(() -> controller.enqueueNotification(null)).isInstanceOf(BizException.class);
+        assertThatThrownBy(() -> controller.enqueueNotification(new InternalMailTriggerRequest(
+                0L, "COMMENT", 34L, "有人回复了你", null)))
+                .isInstanceOf(BizException.class);
+        assertThatThrownBy(() -> controller.enqueueNotification(new InternalMailTriggerRequest(
+                7L, "COMMENT", null, "有人回复了你", null)))
+                .isInstanceOf(BizException.class);
+        assertThatThrownBy(() -> controller.enqueueNotification(new InternalMailTriggerRequest(
+                7L, "COMMENT", 34L, " ", null)))
+                .isInstanceOf(BizException.class);
+
+        verifyNoInteractions(emailNotificationService);
+    }
+
+    @Test
+    void digestEnqueueRejectsNullGroupsInsteadOfThrowingNpe() {
+        assertThatThrownBy(() -> controller.enqueueDigest(new InternalDigestMailTriggerRequest(
+                7L, 12L, 34L, "每日", NOW.minusDays(1), NOW, 7, 4, 0, null)))
+                .isInstanceOf(BizException.class)
+                .satisfies(e -> assertThat(((BizException) e).getErrorCode())
+                        .isEqualTo(com.stellarloft.common.api.ErrorCode.VALIDATION_FAILED));
+
+        assertThatThrownBy(() -> controller.enqueueDigest(new InternalDigestMailTriggerRequest(
+                7L, 12L, 34L, "每日", NOW.minusDays(1), NOW, 7, 4, 0, List.of())))
+                .isInstanceOf(BizException.class);
+        assertThatThrownBy(() -> controller.enqueueDigest(new InternalDigestMailTriggerRequest(
+                7L, 12L, 34L, null, NOW.minusDays(1), NOW, 7, 4, 1,
+                List.of(new InternalDigestMailTriggerRequest.GroupItem("评论", 1, "x")))))
+                .isInstanceOf(BizException.class);
+        assertThatThrownBy(() -> controller.enqueueDigest(new InternalDigestMailTriggerRequest(
+                7L, 12L, 34L, "每日", null, NOW, 7, 4, 1,
+                List.of(new InternalDigestMailTriggerRequest.GroupItem("评论", 1, "x")))))
+                .isInstanceOf(BizException.class);
+
+        verifyNoInteractions(emailNotificationService);
+    }
+
+    @Test
+    void clearSuppressionRejectsBlankEmailInsteadOfPassingItDown() {
+        assertThatThrownBy(() -> controller.clearSuppressionByEmail(null))
+                .isInstanceOf(BizException.class)
+                .satisfies(e -> assertThat(((BizException) e).getErrorCode())
+                        .isEqualTo(com.stellarloft.common.api.ErrorCode.VALIDATION_FAILED));
+        assertThatThrownBy(() -> controller.clearSuppressionByEmail(
+                new ClearSuppressionByEmailRequest(" ")))
+                .isInstanceOf(BizException.class);
     }
 }

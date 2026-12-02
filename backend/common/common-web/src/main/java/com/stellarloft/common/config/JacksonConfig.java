@@ -58,7 +58,9 @@ public class JacksonConfig {
                 return null;
             }
             try {
-                return OffsetDateTime.parse(text).toLocalDateTime();
+                // 必须换算到 ZONE 再取 LocalDateTime：toLocalDateTime() 会原样丢弃偏移，
+                // 传 "2026-12-01T00:00:00Z" 会得到 00:00 而不是北京时间的 08:00。
+                return OffsetDateTime.parse(text).atZoneSameInstant(ZONE).toLocalDateTime();
             } catch (DateTimeParseException ignored) {
                 // 兼容不带偏移的输入（如 "2026-11-08T12:00:00"）
                 return LocalDateTime.parse(text);

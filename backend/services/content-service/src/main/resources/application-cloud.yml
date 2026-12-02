@@ -1,13 +1,20 @@
-# 云端环境中间件配置（175.24.132.52）；生产使用 SPRING_PROFILES_ACTIVE=cloud 并注入生产密钥。
-# dev,cloud 仅用于本地联调，密钥守卫仍按生产口径校验（JWT / Internal / TOTP 必须显式配置）。
+# 云端 / 生产环境中间件配置。
+#
+# 本文件刻意不保留任何默认地址：仓库内不出现测试机公网 IP、默认数据库账号，也不内置关闭 TLS 的连接参数。
+# 部署时必须由环境变量显式注入（缺失即启动失败，属预期的 fail-fast，避免误连到别人的库）。
+# 必需变量：STELLAR_DB_URL、STELLAR_DB_USERNAME、REDIS_HOST、NACOS_ADDR；
+# 密码可用 STELLAR_DB_PASSWORD / REDIS_PASSWORD / NACOS_PASSWORD 分别覆盖，或统一注入 MiddlewarePassword。
+# 生产使用 SPRING_PROFILES_ACTIVE=cloud；dev,cloud 仅用于本地联调，
+# 密钥守卫仍按生产口径校验（JWT / Internal / TOTP 必须显式配置）。
 spring:
   datasource:
-    url: ${STELLAR_DB_URL:jdbc:mysql://175.24.132.52:3306/stellarloft?useUnicode=true&characterEncoding=UTF-8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true&createDatabaseIfNotExist=true&connectTimeout=3000&socketTimeout=8000}
-    username: ${STELLAR_DB_USERNAME:root}
+    # 连接串（含 useSSL / serverTimezone 等参数）全部由部署环境提供，仓库内不写死
+    url: ${STELLAR_DB_URL}
+    username: ${STELLAR_DB_USERNAME}
     password: "${STELLAR_DB_PASSWORD:${MiddlewarePassword:}}"
   data:
     redis:
-      host: ${REDIS_HOST:175.24.132.52}
+      host: ${REDIS_HOST}
       port: ${REDIS_PORT:6379}
       password: "${REDIS_PASSWORD:${MiddlewarePassword:}}"
       database: ${REDIS_DATABASE:0}
@@ -16,18 +23,26 @@ spring:
   cloud:
     nacos:
       discovery:
-        server-addr: ${NACOS_ADDR:175.24.132.52:8848}
+        server-addr: ${NACOS_ADDR}
         namespace: ${NACOS_NAMESPACE:public}
         username: ${NACOS_USERNAME:nacos}
         password: "${NACOS_PASSWORD:${MiddlewarePassword:}}"
 
+# 生产关闭 Swagger / OpenAPI：与 SecurityConfig 的 apiDocsEnabled 开关形成双保险
+springdoc:
+  api-docs:
+    enabled: false
+  swagger-ui:
+    enabled: false
+
 stellar:
   datasource:
-    # Without a dedicated replica the read and write pools share STELLAR_DB_URL and count against the same MySQL connection budget.
+    # 无独立从库时 read / write 两个池共享 STELLAR_DB_URL，
+    # 两池连接数都算在同一个 MySQL 预算里：budget 需按「写池 + 读池」之和评估。
     rw-split:
       read:
-        jdbc-url: ${STELLAR_DB_READ_URL:${STELLAR_DB_URL:jdbc:mysql://175.24.132.52:3306/stellarloft?useUnicode=true&characterEncoding=UTF-8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true&createDatabaseIfNotExist=true&connectTimeout=3000&socketTimeout=8000}}
-        username: ${STELLAR_DB_READ_USERNAME:${STELLAR_DB_USERNAME:root}}
-        password: "${STELLAR_DB_READ_PASSWORD:${STELLAR_DB_PASSWORD:}}"
+        jdbc-url: ${STELLAR_DB_READ_URL:${STELLAR_DB_URL}}
+        username: ${STELLAR_DB_READ_USERNAME:${STELLAR_DB_USERNAME}}
+        password: "${STELLAR_DB_READ_PASSWORD:${STELLAR_DB_PASSWORD:${MiddlewarePassword:}}}"
     budget:
       fail-fast: true

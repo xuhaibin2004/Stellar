@@ -216,6 +216,72 @@ class XffSanitizeGlobalFilterTest {
                 .isInstanceOf(IllegalStateException.class);
     }
 
+    @Test
+    void untrustedHopInsideTheLastTwentyWins() {
+        // 右起 10 个可信代理，再往左是真实客户端，再往左是不可信伪造段
+        List<String> hops = new ArrayList<>();
+        for (int i = 0; i < 10; i++) {
+            hops.add("10.0.0.1");
+        }
+        hops.add("203.0.113.7");
+        for (int i = 0; i < 10; i++) {
+            hops.add("10.0.0.1");
+        }
+        MockServerHttpRequest request = MockServerHttpRequest.get("http://localhost:8080/api/auth/login")
+                .remoteAddress(new InetSocketAddress("10.0.0.5", 51234))
+                .header("X-Forwarded-For", String.join(", ", hops))
+                .build();
+
+        assertThat(sanitize(filter, request).getFirst("X-Forwarded-For")).isEqualTo("203.0.113.7");
+    }
+
+    @Test
+    void overlongForwardedChainIsBoundedToTheRightmostTwentyHops() {
+        // 101 跳：最左是伪造值，右侧 100 跳全是可信代理。
+        // 反向扫描只看最后 20 跳就短路，伪造值不可能被采纳（与原「窗口最左」语义一致）。
+        List<String> hops = new ArrayList<>();
+        hops.add("203.0.113.99");
+        for (int i = 0; i < 100; i++) {
+            hops.add("10.0.0.1");
+        }
+        MockServerHttpRequest request = MockServerHttpRequest.get("http://localhost:8080/api/auth/login")
+                .remoteAddress(new InetSocketAddress("10.0.0.5", 51234))
+                .header("X-Forwarded-For", String.join(", ", hops))
+                .build();
+
+        String clientIp = sanitize(filter, request).getFirst("X-Forwarded-For");
+
+        assertThat(clientIp).isEqualTo("10.0.0.1");
+        assertThat(clientIp).isNotEqualTo("203.0.113.99");
+    }
+
+    @Test
+    void hugeForwardedHeaderWithNoValidIpFallsBackToPeerWithoutUnboundedWork() {
+        // 5000 个非法段：总扫描段数达到硬上限后立即返回对端地址，不做全量归一化
+        StringBuilder header = new StringBuilder("x");
+        for (int i = 0; i < 5000; i++) {
+            header.append(",x");
+        }
+        MockServerHttpRequest request = MockServerHttpRequest.get("http://localhost:8080/api/auth/login")
+                .remoteAddress(new InetSocketAddress("10.0.0.5", 51234))
+                .header("X-Forwarded-For", header.toString())
+                .build();
+
+        assertThat(sanitize(filter, request).getFirst("X-Forwarded-For")).isEqualTo("10.0.0.5");
+    }
+
+    @Test
+    void multipleForwardedForHeadersAreScannedFromTheLastOne() {
+        // 多值 header 等价于「用逗号拼接」：最后一条 header 的最右段才是最近的代理
+        MockServerHttpRequest request = MockServerHttpRequest.get("http://localhost:8080/api/auth/login")
+                .remoteAddress(new InetSocketAddress("10.0.0.5", 51234))
+                .header("X-Forwarded-For", "203.0.113.7")
+                .header("X-Forwarded-For", "10.0.0.6")
+                .build();
+
+        assertThat(sanitize(filter, request).getFirst("X-Forwarded-For")).isEqualTo("203.0.113.7");
+    }
+
     private static XffSanitizeGlobalFilter filter(String trustedProxies, List<String> allowedHosts) {
         GatewayProperties gatewayProperties = new GatewayProperties();
         gatewayProperties.setTrustedProxies(trustedProxies);

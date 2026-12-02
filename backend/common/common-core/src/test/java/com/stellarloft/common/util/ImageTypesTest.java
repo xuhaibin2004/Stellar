@@ -70,4 +70,19 @@ class ImageTypesTest {
         assertThat(ImageTypes.detect(new ByteArrayInputStream("GIF89 rest".getBytes(StandardCharsets.US_ASCII))))
                 .isNull();
     }
+
+    @Test
+    @DisplayName("null 输入不抛 NPE：detect(null) 与 extensionOf(null) 均返回 null")
+    void nullInputsAreTolerated() throws IOException {
+        assertThat(ImageTypes.detect(null)).isNull();
+        // switch (null) 会抛 NPE，必须显式判空
+        assertThat(ImageTypes.extensionOf(null)).isNull();
+    }
+
+    @Test
+    @DisplayName("未知类型返回 null")
+    void unknownTypeHasNoExtension() {
+        assertThat(ImageTypes.extensionOf("bmp")).isNull();
+        assertThat(ImageTypes.extensionOf("")).isNull();
+    }
 }

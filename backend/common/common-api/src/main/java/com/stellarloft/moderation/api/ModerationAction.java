@@ -219,13 +219,17 @@ public final class ModerationAction {
      * 因此不会在落库时报错，只会让「按敏感词词库筛选治理日志」永远查不到数据。
      */
     public static String targetTypeOf(String action) {
-        if (action != null && action.startsWith(ReportTargetType.ANSWER_COMMENT + "_")) {
+        if (action == null) {
+            // 下游 action.indexOf('_') 会抛 NPE；未知动作按「无目标类型」处理
+            return null;
+        }
+        if (action.startsWith(ReportTargetType.ANSWER_COMMENT + "_")) {
             return ReportTargetType.ANSWER_COMMENT;
         }
-        if (action != null && action.startsWith(ReportTargetType.QUESTION_COMMENT + "_")) {
+        if (action.startsWith(ReportTargetType.QUESTION_COMMENT + "_")) {
             return ReportTargetType.QUESTION_COMMENT;
         }
-        if (action != null && action.startsWith(ModerationTargetType.SENSITIVE_WORD + "_")) {
+        if (action.startsWith(ModerationTargetType.SENSITIVE_WORD + "_")) {
             return ModerationTargetType.SENSITIVE_WORD;
         }
         if (BADGE_GRANT.equals(action) || BADGE_REVOKE.equals(action)) {
@@ -239,6 +243,10 @@ public final class ModerationAction {
     }
 
     public static boolean isValid(String action) {
+        // 各 *_ACTIONS 均为 List.of(...) 不可变集合，contains(null) 会抛 NPE，必须先行判空
+        if (action == null) {
+            return false;
+        }
         return REPORT_RESOLVE.equals(action) || REPORT_AUTO_CONVERGE.equals(action)
                 || CONTENT_ACTIONS.contains(action) || USER_ACTIONS.contains(action)
                 || ANNOUNCEMENT_ACTIONS.contains(action) || TAXONOMY_ACTIONS.contains(action)

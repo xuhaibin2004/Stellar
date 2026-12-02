@@ -47,6 +47,10 @@ public class SecurityConfig {
     @Value("${stellar.internal.token:}")
     private String internalToken;
 
+    /** 与 {@code springdoc.api-docs.enabled} 同口径：cloud 关闭 OpenAPI 后安全链同步收口 */
+    @Value("${springdoc.api-docs.enabled:true}")
+    private boolean apiDocsEnabled;
+
     @Bean
     public SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
         InternalTokenFilter internalTokenFilter = new InternalTokenFilter(() -> internalToken, objectMapper);
@@ -54,7 +58,8 @@ public class SecurityConfig {
                 .csrf(AbstractHttpConfigurer::disable)
                 .cors(cors -> cors.configurationSource(corsConfigurationSource))
                 .sessionManagement(sm -> sm.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
-                .authorizeHttpRequests(auth -> auth
+                .authorizeHttpRequests(auth -> {
+                    auth
                         // 服务间内部接口：没有终端用户 JWT，由 InternalTokenFilter 校验 X-Internal-Token
                         .requestMatchers("/internal/**").permitAll()
                         // 健康检查（仅 health；metrics 走 JMX）
@@ -78,10 +83,17 @@ public class SecurityConfig {
                                 "/api/search/**").permitAll()
                         // 治理域：后台整体要求版主/管理员；方法级 @PreAuthorize 再做一层
                         .requestMatchers("/api/admin/**").hasAnyRole("MODERATOR", "ADMIN")
-                        // 上传静态资源、OpenAPI 与错误页公开
-                        .requestMatchers("/uploads/**", "/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html",
-                                "/favicon.ico", "/error").permitAll()
-                        .anyRequest().authenticated())
+                        // 帖子配图由浏览器 <img> 直接加载（不带 Authorization），因此只放行只读方法；
+                        // 上传 / 删除等写操作仍落到 anyRequest().authenticated()，由业务层校验作者
+                        .requestMatchers(HttpMethod.GET, "/uploads/**").permitAll()
+                        .requestMatchers(HttpMethod.HEAD, "/uploads/**").permitAll()
+                        .requestMatchers("/favicon.ico", "/error").permitAll();
+                    // 文档端点与 springdoc 开关同口径：cloud 关闭 api-docs 后不再放行
+                    if (apiDocsEnabled) {
+                        auth.requestMatchers("/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll();
+                    }
+                    auth.anyRequest().authenticated();
+                })
                 .exceptionHandling(eh -> eh
                         .authenticationEntryPoint(authenticationEntryPoint)
                         .accessDeniedHandler(accessDeniedHandler))
