@@ -1,6 +1,7 @@
 package com.stellarloft.content.service;
 
 import com.stellarloft.common.api.PageResult;
+import com.stellarloft.content.vo.AppealRestoreOutcome;
 import com.stellarloft.content.dto.AnswerCreateRequest;
 import com.stellarloft.content.vo.AnswerRef;
 import com.stellarloft.content.vo.AnswerReviewItem;
@@ -132,4 +133,16 @@ public interface AnswerService {
      * @throws com.stellarloft.common.api.BizException 备注 10001；非 PENDING 20005
      */
     void rejectReview(Long answerId, String note);
+
+    /**
+     * 申诉通过后恢复发布：仅允许 {@code REJECTED -> PUBLISHED}；锁序与 {@link #approveReview(Long)} 一致
+     * （先锁问题+板块、再 FOR UPDATE 锁回答行），计数口径一致但<b>不</b>重复发 QUESTION_ANSWERED 声望
+     * （避免审核通过 + 申诉通过两次加分）。
+     *
+     * <p>幂等：已是 PUBLISHED 时返回 {@link com.stellarloft.content.vo.AppealRestoreOutcome#ALREADY_RESTORED}，
+     * 不报错、不重复计数。DRAFT / PENDING / HIDDEN 等其他状态抛 {@code STATE_NOT_ALLOWED}（20005）。
+     *
+     * @throws com.stellarloft.common.api.BizException 回答不存在(20004)；非 REJECTED 且非 PUBLISHED(20005)
+     */
+    AppealRestoreOutcome approveRejectedFromAppeal(Long answerId);
 }

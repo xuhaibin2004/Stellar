@@ -368,8 +368,40 @@ public final class MailTemplates {
                         + "请通过「忘记密码」重置密码并检查账号安全。", settingsUrl);
     }
 
-    // ===== 内部 =====
+    // ===== 以下为申诉系统轮次新增（只增不改） =====
 
+    /**
+     * 封禁申诉结果邮件（通过 / 驳回）。
+     *
+     * <p>走账号安全通道（{@code transactional=1}、{@code category=SECURITY}、无退订链接）：
+     * 封禁期间用户无法登录看站内信，且普通通知邮件受「邮件总开关」与免打扰约束——
+     * 只有这条通道能保证「申诉结果」送达被封禁用户。
+     *
+     * @param appealLabel 申诉类型中文名（本通道固定「账号封禁」）
+     * @param handleNote  驳回原因（通过时可为 null）
+     */
+    public static RenderedMail appealResolved(String nickname, boolean approved, String appealLabel,
+                                              String handleNote, LocalDateTime resolvedAt,
+                                              String settingsUrl) {
+        String label = appealLabel == null || appealLabel.isBlank() ? "账号处罚" : appealLabel;
+        String at = formatTime(resolvedAt);
+        if (approved) {
+            return accountMail(nickname, "你的账号申诉已通过",
+                    "你的「" + label + "」申诉已于 " + at + "（北京时间）通过审核，"
+                            + "账号相关状态已恢复，现可正常登录使用。",
+                    null, null,
+                    "如你仍无法登录，请通过「忘记密码」重置密码后重试；仍有问题可联系管理员。",
+                    settingsUrl);
+        }
+        String reason = handleNote == null || handleNote.isBlank() ? "" : "原因：" + handleNote.trim() + "。";
+        return accountMail(nickname, "你的账号申诉未通过",
+                "你的「" + label + "」申诉已于 " + at + "（北京时间）审理完成，未通过审核。" + reason,
+                null, null,
+                "如对本结果有异议，可联系管理员进一步沟通。请遵守社区规范，避免再次违规。",
+                settingsUrl);
+    }
+
+    // ===== 内部 =====
     private static String footerText(MailCategory category, String unsubscribeUrl, String settingsUrl) {
         if (category == MailCategory.SECURITY) {
             return "账号与安全类邮件在总开关开启时始终发送。\n邮件设置：" + settingsUrl;

@@ -5,6 +5,9 @@ import com.stellarloft.common.api.BizException;
 import com.stellarloft.common.api.ErrorCode;
 import com.stellarloft.common.api.PageResult;
 import com.stellarloft.common.outbox.InboxGuard;
+import com.stellarloft.identity.api.BannedAccountSnapshot;
+import com.stellarloft.identity.api.BannedAccountVerifyRequest;
+import com.stellarloft.identity.api.UserPunishmentSnapshot;
 import com.stellarloft.identity.api.AdminReputationAdjustResponse;
 import com.stellarloft.identity.api.AdminUserItem;
 import com.stellarloft.identity.api.AuthorSnapshot;
@@ -12,6 +15,7 @@ import com.stellarloft.identity.api.BlockPair;
 import com.stellarloft.identity.api.ReputationAction;
 import com.stellarloft.identity.api.ReputationLevel;
 import com.stellarloft.identity.api.UserBrief;
+import com.stellarloft.identity.service.AuthService;
 import com.stellarloft.identity.service.BlockService;
 import com.stellarloft.identity.service.UserService;
 import io.swagger.v3.oas.annotations.Operation;
@@ -56,6 +60,7 @@ public class InternalUserController {
     static final int MAX_ROLE_IDS_PER_REQUEST = 500;
 
     private final UserService userService;
+    private final AuthService authService;
     private final BlockService blockService;
     private final InboxGuard inboxGuard;
 
@@ -64,6 +69,23 @@ public class InternalUserController {
     public ApiResponse<Boolean> isBlocked(@RequestParam(required = false) Long blockerId,
                                           @RequestParam(required = false) Long blockedId) {
         return ApiResponse.ok(blockService.isBlocked(blockerId, blockedId));
+    }
+
+    @Operation(summary = "封禁凭证核验（申诉系统：无登录态提交封禁申诉前核验账号+密码）",
+            description = "与 AuthService.login 同口径安全要求：三维度限流 + 哑哈希防计时侧信道 + 统一 BAD_CREDENTIALS；"
+                    + "密码验证通过后才判断封禁态，未封禁/已自动到期解封抛 STATE_NOT_ALLOWED；不签发任何 JWT。")
+    @PostMapping("/verify-banned-credentials")
+    public ApiResponse<BannedAccountSnapshot> verifyBannedCredentials(
+            @RequestBody BannedAccountVerifyRequest request) {
+        return ApiResponse.ok(authService.verifyBannedCredentials(request));
+    }
+
+    @Operation(summary = "实时处罚态查询（申诉系统：审批 USER_BAN / USER_MUTE 申诉时核对当下真实状态）",
+            description = "不走任何缓存，先执行惰性到期检查（封禁/禁言到期自动恢复），再返回当下 status / bannedUntil / "
+                    + "mutedUntil / punishReason。")
+    @GetMapping("/{userId}/punishment-status")
+    public ApiResponse<UserPunishmentSnapshot> punishmentStatus(@PathVariable Long userId) {
+        return ApiResponse.ok(userService.punishmentStatus(userId));
     }
 
     @Operation(summary = "批量校验拉黑关系（一次查询）")

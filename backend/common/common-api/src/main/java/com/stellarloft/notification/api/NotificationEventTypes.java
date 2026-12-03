@@ -14,6 +14,7 @@ import com.stellarloft.content.event.QuestionCommentCreatedEvent;
 import com.stellarloft.content.event.QuestionCommentVotedEvent;
 import com.stellarloft.governance.event.AccountPunishedEvent;
 import com.stellarloft.governance.event.AnnouncementPopupEvent;
+import com.stellarloft.governance.event.AppealResolvedEvent;
 import com.stellarloft.governance.event.ContentModeratedEvent;
 import com.stellarloft.governance.event.ContentReviewedEvent;
 import com.stellarloft.governance.event.ReportResolvedEvent;
@@ -65,6 +66,9 @@ public final class NotificationEventTypes {
     /** 重要公告强制弹窗：不写 t_notification，经 Redis Pub/Sub 全站 SSE 广播 announcement_popup 帧 */
     public static final String ANNOUNCEMENT_POPUP = "ANNOUNCEMENT_POPUP";
 
+    /** 申诉审理完成（通过/驳回）：15 字符 ≤ t_notification.type VARCHAR(24)，免拉黑过滤，与治理类通知同口径 */
+    public static final String APPEAL_RESOLVED = "APPEAL_RESOLVED";
+
     /** 信封 type → 事件 record 类；分发端按它反序列化 */
     private static final Map<String, Class<?>> TYPES = Map.ofEntries(
             Map.entry(COMMENT_CREATED, CommentCreatedEvent.class),
@@ -88,7 +92,8 @@ public final class NotificationEventTypes {
             Map.entry(ACCOUNT_UNBANNED, AccountPunishmentLiftedEvent.class),
             Map.entry(ACCOUNT_UNMUTED, AccountPunishmentLiftedEvent.class),
             Map.entry(USER_BLOCKED, UserBlockedEvent.class),
-            Map.entry(ANNOUNCEMENT_POPUP, AnnouncementPopupEvent.class));
+            Map.entry(ANNOUNCEMENT_POPUP, AnnouncementPopupEvent.class),
+            Map.entry(APPEAL_RESOLVED, AppealResolvedEvent.class));
 
     private NotificationEventTypes() {
     }

@@ -6,6 +6,7 @@ import com.stellarloft.common.api.BizException;
 import com.stellarloft.common.api.ErrorCode;
 import com.stellarloft.common.remote.RemoteErrors;
 import com.stellarloft.moderation.api.ModerationTargetHandler;
+import com.stellarloft.moderation.api.ModerationTargetHandler.TargetOwnership;
 import com.stellarloft.moderation.api.TargetFlagRequest;
 import com.stellarloft.moderation.api.TargetRejectRequest;
 import feign.FeignException;
@@ -55,6 +56,16 @@ public class RemoteModerationTargetHandler implements ModerationTargetHandler {
         return unwrap(call(() -> api.adminRef(targetType, targetId)));
     }
 
+    /**
+     * 含软删行的归属（申诉取证）：<b>必须覆写</b>，默认实现抛 10001 会让
+     * {@code CONTENT_DELETE} 申诉在真跑时全部失败（编译与 mock 单测都抓不到）。
+     * fail-closed：物理不存在由远端 20004 还原，服务不可用上抛 500。
+     */
+    @Override
+    public TargetOwnership ownership(Long targetId) {
+        return unwrap(call(() -> api.ownership(targetType, targetId)));
+    }
+
     /** 批量后台引用（治理运营轮次新增）：单次 Feign RPC，缺失键 = 目标已不存在；fail-closed 由 call/unwrap 保证 */
     @Override
     public Map<Long, AdminTargetRef> adminRefs(Collection<Long> targetIds) {
@@ -90,6 +101,18 @@ public class RemoteModerationTargetHandler implements ModerationTargetHandler {
     @Override
     public AdminTargetRef reject(Long targetId, String note) {
         return unwrap(call(() -> api.reject(targetType, targetId, new TargetRejectRequest(note))));
+    }
+
+    /**
+     * 申诉通过后恢复发布（{@code REJECTED → PUBLISHED}）。
+     *
+     * <p><b>必须覆写</b>：{@link ModerationTargetHandler#approveRejected(Long)} 的默认实现抛
+     * {@code 10001 该目标类型不支持此操作}。不覆写时编译与 mock 单测都能过，只有真跑才炸。
+     * fail-closed：远端 409 / 20004 原样还原，不可用上抛 500。
+     */
+    @Override
+    public AdminTargetRef approveRejected(Long targetId) {
+        return unwrap(call(() -> api.appealApprove(targetType, targetId)));
     }
 
     private <T> ApiResponse<T> call(RemoteCall<ApiResponse<T>> remoteCall) {

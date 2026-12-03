@@ -68,6 +68,11 @@ public class AccountMailServiceImpl implements AccountMailService {
     @Transactional
     public MailEnqueueResult sendEmailChangedNotice(Long userId, String oldEmail, String newEmail,
                                                     LocalDateTime changedAt, String dedupeKey) {
+        if (!StringUtils.hasText(oldEmail)) {
+            // 换绑安全通知必须发到旧地址。绝不能走 insert() 的「目录邮箱兜底」——
+            // 那会把告警发到刚换上的新邮箱（可能已被他人控制），真正被冒用的用户永远收不到。
+            return MailEnqueueResult.skipped("EMPTY_EMAIL");
+        }
         return insert(userId, oldEmail, "EMAIL_CHANGED", dedupe(dedupeKey),
                 nickname -> MailTemplates.emailChanged(nickname, newEmail, changedAt, settingsUrl()));
     }
@@ -152,21 +157,36 @@ public class AccountMailServiceImpl implements AccountMailService {
                 nickname -> MailTemplates.accountUnbanned(nickname, unbannedAt, settingsUrl()));
     }
 
+    @Override
+    @Transactional
+    public MailEnqueueResult sendAppealResolvedNotice(Long userId, String toEmail, boolean approved,
+                                                      String appealLabel, String handleNote,
+                                                      LocalDateTime resolvedAt, String dedupeKey) {
+        return insert(userId, toEmail, "APPEAL_RESOLVED", dedupe(dedupeKey),
+                nickname -> MailTemplates.appealResolved(nickname, approved, appealLabel, handleNote,
+                        resolvedAt, settingsUrl()));
+    }
+
+    /**
+     * 先查目录再判空邮箱：调用方未显式传 toEmail（如 I2 封禁申诉通知固定传 null）时，
+     * 以 {@code t_user.email} 做兜底，只有目录里也确实没邮箱才真正 SKIPPED(EMPTY_EMAIL)。
+     */
     private MailEnqueueResult insert(Long userId, String toEmail, String templateCode, String dedupeKey,
                                      Function<String, MailTemplates.RenderedMail> renderer) {
-        if (!StringUtils.hasText(toEmail)) {
-            return MailEnqueueResult.skipped("EMPTY_EMAIL");
-        }
         MailUserView user = userDirectoryMapper.findById(userId).orElse(null);
         if (user == null) {
             return MailEnqueueResult.skipped("USER_NOT_FOUND");
+        }
+        String effectiveToEmail = StringUtils.hasText(toEmail) ? toEmail : user.getEmail();
+        if (!StringUtils.hasText(effectiveToEmail)) {
+            return MailEnqueueResult.skipped("EMPTY_EMAIL");
         }
         MailTemplates.RenderedMail rendered = renderer.apply(user.displayNickname());
         LocalDateTime now = LocalDateTime.now(clock);
 
         EmailOutbox row = new EmailOutbox();
         row.setUserId(userId);
-        row.setToEmail(toEmail);
+        row.setToEmail(effectiveToEmail);
         row.setCategory(MailCategory.SECURITY.name());
         row.setTransactional(1);
         row.setTemplateCode(templateCode);

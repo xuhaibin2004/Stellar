@@ -1,5 +1,8 @@
 package com.stellarloft.identity.service;
 
+import com.stellarloft.identity.api.BannedAccountSnapshot;
+import com.stellarloft.identity.api.BannedAccountVerifyRequest;
+import com.stellarloft.identity.api.UserPunishmentSnapshot;
 import com.stellarloft.identity.dto.LoginRequest;
 import com.stellarloft.identity.vo.LoginResponse;
 import com.stellarloft.identity.vo.LoginUserResponse;
@@ -291,6 +294,71 @@ public class AuthService {
         // IP 维度桶不清零：否则攻击者每失败若干次就用自有账号成功登录一次，
         // 可无限重置同一 IP 的撞库计数。IP 桶按窗口自然过期。
         loginRateLimiter.resetAll(List.of(ipAccountKey, accountWideKey));
+    }
+
+    /**
+     * 申诉系统内部口径：无登录态封禁凭证核验（{@code POST /internal/users/verify-banned-credentials}）。
+     * 与 {@link #login(LoginRequest, String, String)} 完全同口径的安全要求，但<b>不签发任何 JWT</b>：
+     *
+     * <ul>
+     *   <li>复用 {@link #loginRateLimiter} 的三维度限流（IP×账号 / 纯账号 / 纯 IP），超限抛 429/30002；</li>
+     *   <li>账号不存在 / 无密码哈希 / 密码不匹配，统一跑一次 {@link #dummyPasswordHash} 防计时侧信道，
+     *       统一抛 {@link ErrorCode#BAD_CREDENTIALS}（防账号枚举）；</li>
+     *   <li>密码验证通过后才做「是否处于封禁状态」判断——绝不能在密码验证前把封禁态暴露给未鉴权的调用方；
+     *       账号未封禁或已到期自动解封，抛 {@link ErrorCode#STATE_NOT_ALLOWED}；</li>
+     *   <li>验证通过且确为 BANNED 时返回 {@link BannedAccountSnapshot}。</li>
+     * </ul>
+     */
+    public BannedAccountSnapshot verifyBannedCredentials(BannedAccountVerifyRequest request) {
+        // 契约 DTO 位于零框架依赖的 common-api（无 jakarta 校验注解），内部调用方传空字段时
+        // 必须显式拦成 400/10001，不能让 account.trim() 等调用一路抛到 NPE 变成 500
+        if (request == null) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED, "请求体不能为空");
+        }
+        if (!StringUtils.hasText(request.account())) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED, "账号不能为空");
+        }
+        if (!StringUtils.hasText(request.password())) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED, "密码不能为空");
+        }
+        if (!StringUtils.hasText(request.clientIp())) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED, "clientIp 不能为空");
+        }
+        String account = request.account().trim();
+        String accountKey = account.toLowerCase();
+        String ip = request.clientIp();
+        // 独立的 key 命名空间（ban-verify:），避免与真实登录共用限流桶互相误伤：
+        // 一边是「忘记密码的真实用户」，一边是「被封禁想申诉的用户」，两者都不该互相占对方的尝试次数。
+        String ipAccountKey = "ban-verify:" + ip + "|" + accountKey;
+        String accountWideKey = "ban-verify-account:" + accountKey;
+        String ipWideKey = "ban-verify-ip:" + ip;
+
+        loginRateLimiter.tryAcquireAll(List.of(
+                new LoginRateLimiter.Dimension(ipAccountKey, IP_ACCOUNT_LIMIT, IP_ACCOUNT_WINDOW),
+                new LoginRateLimiter.Dimension(accountWideKey, ACCOUNT_LIMIT, ACCOUNT_WINDOW),
+                new LoginRateLimiter.Dimension(ipWideKey, IP_LIMIT, IP_WINDOW)
+        ));
+
+        User user = findByAccount(account);
+        if (user == null) {
+            // 陪跑一次哑哈希 BCrypt：让「账号不存在」与「密码错误」的响应耗时同量级
+            passwordEncoder.matches(request.password(), dummyPasswordHash);
+            throw new BizException(ErrorCode.BAD_CREDENTIALS);
+        }
+        if (!StringUtils.hasText(user.getPasswordHash())) {
+            // OAuth 自动注册且尚未设置密码的账号：同样陪跑一次哑哈希，不暴露账号形态
+            passwordEncoder.matches(request.password(), dummyPasswordHash);
+            throw new BizException(ErrorCode.BAD_CREDENTIALS);
+        }
+        if (!passwordEncoder.matches(request.password(), user.getPasswordHash())) {
+            throw new BizException(ErrorCode.BAD_CREDENTIALS);
+        }
+        // 密码已验证通过：此时才允许读取封禁状态，绝不能提前到密码校验之前
+        UserPunishmentSnapshot snapshot = userService.punishmentStatus(user.getId());
+        if (!User.STATUS_BANNED.equals(snapshot.status())) {
+            throw new BizException(ErrorCode.STATE_NOT_ALLOWED, "当前账号未处于封禁状态，无需提交封禁申诉");
+        }
+        return new BannedAccountSnapshot(user.getId(), snapshot.bannedUntil(), snapshot.punishReason());
     }
 
     /**

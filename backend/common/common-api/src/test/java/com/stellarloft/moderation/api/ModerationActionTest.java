@@ -217,4 +217,27 @@ class ModerationActionTest {
         assertThat(ModerationTargetType.isValid(
                 ModerationAction.targetTypeOf(ModerationAction.SENSITIVE_WORD_CREATE))).isTrue();
     }
+
+    @Test
+    void appealActionsFormTheirOwnCategoryTargetingAppealItself() {
+        // 用户申诉系统轮次：审理通过/驳回必须进入独立类别，且 target_type 落 APPEAL（申诉单自身），
+        // 而不是前缀推断会误得的 "APPEAL"——这里前缀恰好正确，但仍需显式回归防止后续改名漂移
+        List<String> actions = List.of(ModerationAction.APPEAL_APPROVE, ModerationAction.APPEAL_REJECT);
+        assertThat(ModerationAction.APPEAL_ACTIONS).containsExactlyElementsOf(actions);
+
+        for (String action : actions) {
+            assertThat(action.length()).as(action).isLessThanOrEqualTo(32);
+            assertThat(ModerationAction.isValid(action)).as(action).isTrue();
+            assertThat(ModerationAction.isValidFilter(action)).as(action).isTrue();
+            assertThat(ModerationAction.resolveFilter(action)).as(action).containsExactly(action);
+            assertThat(ModerationAction.resolveFilter("APPEAL")).as(action).contains(action);
+            assertThat(ModerationAction.targetTypeOf(action)).as(action)
+                    .isEqualTo(ModerationTargetType.APPEAL);
+        }
+
+        assertThat(ModerationAction.isValidFilter("APPEAL")).isTrue();
+        // 精确动作名不连带同类其它动作（通过/驳回互不包含）
+        assertThat(ModerationAction.resolveFilter(ModerationAction.APPEAL_APPROVE))
+                .doesNotContain(ModerationAction.APPEAL_REJECT);
+    }
 }

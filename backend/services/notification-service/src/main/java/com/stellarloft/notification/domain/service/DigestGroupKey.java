@@ -17,6 +17,8 @@ public enum DigestGroupKey {
     MODERATION,
     PUNISHMENT,
     REPORT,
+    /** 申诉结果（申诉系统新增）：与举报结果分开成组，用户能一眼分清「举报别人」与「自己被处置后申诉」 */
+    APPEAL,
     SYSTEM,
     OTHER;
 
@@ -42,6 +44,7 @@ public enum DigestGroupKey {
                  Notification.TYPE_ACCOUNT_UNBANNED,
                  Notification.TYPE_ACCOUNT_UNMUTED -> PUNISHMENT;
             case Notification.TYPE_REPORT_RESULT -> REPORT;
+            case Notification.TYPE_APPEAL_RESOLVED -> APPEAL;
             case Notification.TYPE_SYSTEM -> SYSTEM;
             default -> OTHER;
         };
@@ -60,6 +63,7 @@ public enum DigestGroupKey {
             case MODERATION -> "内容处置";
             case PUNISHMENT -> "处罚与解封";
             case REPORT -> "举报结果";
+            case APPEAL -> "申诉结果";
             case SYSTEM -> "系统";
             case OTHER -> "其他";
         };

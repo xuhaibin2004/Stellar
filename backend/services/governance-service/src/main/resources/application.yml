@@ -98,6 +98,21 @@ stellar:
   internal:
     # 服务间调用令牌：调他域 /internal/** 与接受来自 identity / content 的审计写入时校验 X-Internal-Token
     token: ${STELLAR_INTERNAL_TOKEN:}
+  governance:
+    appeal:
+      # 同一用户对同一目标 30 天内最多可进入终态（APPROVED / REJECTED）的申诉次数（WITHDRAWN 不计）
+      max-attempts-per-target: ${STELLAR_APPEAL_MAX_ATTEMPTS_PER_TARGET:2}
+      rate-limit:
+        # 单用户 1 分钟申诉上限（与 24 小时窗口各自独立计数）
+        max-per-minute: ${STELLAR_APPEAL_RATE_PER_MINUTE:2}
+        # 单用户 24 小时申诉上限
+        max-per-day: ${STELLAR_APPEAL_RATE_PER_DAY:5}
+      # PROCESSING 僵尸判定阈值：超过该分钟数仍停在 PROCESSING 的工单退回 PENDING
+      stale-minutes: ${STELLAR_APPEAL_STALE_MINUTES:5}
+      # 僵尸扫描间隔（毫秒）
+      stale-scan-interval-ms: ${STELLAR_APPEAL_STALE_SCAN_INTERVAL_MS:60000}
+      # 单条申诉的举证链接数量上限（只允许站内相对路径）
+      max-evidence-urls: ${STELLAR_APPEAL_MAX_EVIDENCE_URLS:5}
   moderation:
     # 静态敏感词基线（逗号分隔）。治理服务自己也要拦内容吗？不需要——但保留这个键是为了让
     # 「环境变量兜底」在治理端同样可用（例如运维紧急禁用某个词，不想动数据库）。

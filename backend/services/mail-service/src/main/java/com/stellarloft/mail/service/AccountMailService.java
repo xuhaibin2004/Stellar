@@ -68,4 +68,19 @@ public interface AccountMailService {
      */
     MailEnqueueResult sendAccountUnbannedNotice(Long userId, String toEmail, LocalDateTime unbannedAt,
                                                 String dedupeKey);
+
+    /**
+     * 封禁申诉结果安全邮件（申诉系统新增）。
+     *
+     * <p>走账号安全通道（{@code transactional=1}、{@code category=SECURITY}、无退订链接）：
+     * 封禁期间用户无法登录看站内信，且普通通知邮件仍受「邮件总开关」约束
+     * （{@code EmailPreferenceServiceImpl#isEnabled}），只有这条通道能保证送达。
+     *
+     * @param approved    申诉是否通过
+     * @param appealLabel 申诉类型中文名（本通道固定「账号封禁」）
+     * @param handleNote  驳回原因（通过时可为 null）
+     */
+    MailEnqueueResult sendAppealResolvedNotice(Long userId, String toEmail, boolean approved,
+                                               String appealLabel, String handleNote,
+                                               LocalDateTime resolvedAt, String dedupeKey);
 }

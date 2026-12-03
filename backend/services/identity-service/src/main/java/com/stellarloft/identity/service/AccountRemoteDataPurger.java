@@ -39,6 +39,8 @@ public class AccountRemoteDataPurger {
         }
         try {
             governanceClient.purgeAnnouncementData(userId);
+            // 同一 try 块内顺序调用：两者均按 userId 幂等，任一失败都用同一 token 重试安全
+            governanceClient.purgeAppealData(userId);
         } catch (Exception e) {
             throw fail("governance", userId, e);
         }

@@ -98,6 +98,32 @@ public interface ModerationTargetHandler {
     }
 
     /**
+     * 申诉通过后恢复发布：仅允许 REJECTED → PUBLISHED，非 REJECTED 抛 409 STATE_NOT_ALLOWED。
+     * 默认实现未支持；post / question / answer 需覆写（见 approveRejectedFromAppeal 对接）。
+     */
+    default AdminTargetRef approveRejected(Long targetId) {
+        throw unsupported();
+    }
+
+    /**
+     * 含软删行的归属查询：返回目标作者，目标物理不存在返回 {@code null}。
+     *
+     * <p><b>与 {@link #adminRef(Long)} 的区别</b>：{@code adminRef} 走常规查询，被
+     * {@code @TableLogic} 过滤，逻辑删除后必然 404；本方法由数据所有者用显式 SQL
+     * 绕过逻辑删除，只暴露「作者 + 是否已删除」这两个申诉取证必需字段，
+     * 不返回标题、状态、父链等任何正文信息。
+     *
+     * <p>用途：{@code CONTENT_DELETE} 申诉必须证明「目标确实是本人作品」——
+     * 内容删除后已不可读，若拿不到作者就只能放任任意登录用户替他人内容刷申诉，
+     * 并借申诉详情泄露他人的原删除理由。
+     *
+     * <p>实现方必须只读，且不得把本方法当作内容可读性判断（{@code deleted=true} 时内容已不可见）。
+     */
+    default TargetOwnership ownership(Long targetId) {
+        throw unsupported();
+    }
+
+    /**
      * 未实现的能力被调用时的显式失败。
      *
      * <p>正常路径不可达（治理只对支持该能力的类型调用）；保留它是为了让新增目标类型时
@@ -120,6 +146,16 @@ public interface ModerationTargetHandler {
     record AdminTargetRef(Long id, Long authorId, String title, String status,
                           Boolean pinned, Boolean featured, Boolean locked,
                           TargetParents parents) {
+    }
+
+    /**
+     * 含软删行的归属快照（申诉取证专用，最小暴露面）。
+     *
+     * @param targetId 目标 ID
+     * @param authorId 作者用户 ID
+     * @param deleted  是否已逻辑删除（{@code true} 表示内容已不对用户可见）
+     */
+    record TargetOwnership(Long targetId, Long authorId, boolean deleted) {
     }
 
     /** 处置通知事件（ContentModeratedEvent）所需的 6 个定位 ID（对应字段缺失传 null） */

@@ -4,6 +4,7 @@ import com.stellarloft.common.api.ApiResponse;
 import com.stellarloft.moderation.api.ModerationTargetHandler.AdminTargetRef;
 import com.stellarloft.moderation.api.ModerationTargetHandler.ModerationQueuePage;
 import com.stellarloft.moderation.api.ModerationTargetHandler.TargetSnapshot;
+import com.stellarloft.moderation.api.ModerationTargetHandler.TargetOwnership;
 import com.stellarloft.moderation.api.TargetFlagRequest;
 import com.stellarloft.moderation.api.TargetRejectRequest;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -35,6 +36,14 @@ public interface ModerationTargetFeignContract {
     ApiResponse<Map<Long, AdminTargetRef>> adminRefs(@PathVariable("targetType") String targetType,
                                                      @RequestBody Collection<Long> targetIds);
 
+    /**
+     * 含软删行的目标归属（申诉取证专用）：绕过 {@code @TableLogic}，
+     * 目标物理不存在时远端返回 20004 / 404。
+     */
+    @GetMapping("/{targetType}/{targetId}/ownership")
+    ApiResponse<TargetOwnership> ownership(@PathVariable("targetType") String targetType,
+                                           @PathVariable("targetId") Long targetId);
+
     @PostMapping("/{targetType}/{targetId}/flag")
     ApiResponse<AdminTargetRef> applyFlag(@PathVariable("targetType") String targetType,
                                           @PathVariable("targetId") Long targetId,
@@ -60,4 +69,15 @@ public interface ModerationTargetFeignContract {
     ApiResponse<AdminTargetRef> reject(@PathVariable("targetType") String targetType,
                                        @PathVariable("targetId") Long targetId,
                                        @RequestBody TargetRejectRequest request);
+
+    /**
+     * 申诉通过后恢复发布（仅 post / question / answer 支持）：远端仅允许
+     * {@code REJECTED → PUBLISHED}，已 {@code PUBLISHED} 幂等返回，其他状态 409。
+     *
+     * <p>路径与 {@code /reviews/approve} 刻意分开：审核通过是 {@code PENDING_REVIEW → PUBLISHED}，
+     * 申诉恢复是 {@code REJECTED → PUBLISHED}，两者的前置状态校验与计数口径完全不同。
+     */
+    @PostMapping("/{targetType}/{targetId}/appeal-approve")
+    ApiResponse<AdminTargetRef> appealApprove(@PathVariable("targetType") String targetType,
+                                              @PathVariable("targetId") Long targetId);
 }

@@ -202,6 +202,13 @@ public final class ModerationAction {
             SENSITIVE_WORD_DEACTIVATE, SENSITIVE_WORD_DELETE, SENSITIVE_WORD_BATCH_IMPORT,
             SENSITIVE_WORD_RELOAD);
 
+    // ===== 用户申诉系统新增：target_type=APPEAL，target_id=申诉单 ID =====
+    public static final String APPEAL_APPROVE = "APPEAL_APPROVE";
+    public static final String APPEAL_REJECT = "APPEAL_REJECT";
+
+    /** 申诉审理类（通过/驳回均落在 t_appeal 自身，而非原治理目标，target_type=APPEAL） */
+    public static final List<String> APPEAL_ACTIONS = List.of(APPEAL_APPROVE, APPEAL_REJECT);
+
     private ModerationAction() {
     }
 
@@ -251,7 +258,7 @@ public final class ModerationAction {
                 || CONTENT_ACTIONS.contains(action) || USER_ACTIONS.contains(action)
                 || ANNOUNCEMENT_ACTIONS.contains(action) || TAXONOMY_ACTIONS.contains(action)
                 || LOG_ACTIONS.contains(action) || BADGE_ACTIONS.contains(action)
-                || SENSITIVE_WORD_ACTIONS.contains(action);
+                || SENSITIVE_WORD_ACTIONS.contains(action) || APPEAL_ACTIONS.contains(action);
     }
 
     /**
@@ -272,6 +279,7 @@ public final class ModerationAction {
             case "LOG" -> LOG_ACTIONS;
             case "BADGE" -> BADGE_ACTIONS;
             case "SENSITIVE_WORD" -> SENSITIVE_WORD_ACTIONS;
+            case "APPEAL" -> APPEAL_ACTIONS;
             default -> isValid(normalized) ? List.of(normalized) : List.of();
         };
     }
@@ -285,7 +293,7 @@ public final class ModerationAction {
         return "REPORT".equals(normalized) || "CONTENT".equals(normalized) || "USER".equals(normalized)
                 || "ANNOUNCEMENT".equals(normalized) || "TAXONOMY".equals(normalized)
                 || "LOG".equals(normalized) || "BADGE".equals(normalized)
-                || "SENSITIVE_WORD".equals(normalized)
+                || "SENSITIVE_WORD".equals(normalized) || "APPEAL".equals(normalized)
                 || isValid(normalized);
     }
 }

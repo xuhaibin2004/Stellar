@@ -70,6 +70,97 @@ class AccountMailServiceImplTest {
         verify(outboxMapper, never()).insert(any(EmailOutbox.class));
     }
 
+    /**
+     * 换绑告警必须发到**旧地址**：旧地址为空时绝不能走 insert() 的目录兜底，
+     * 否则「账号被冒用改邮箱」的告警会发到攻击者刚换上的新邮箱，真正被冒用的用户永远收不到。
+     */
+    @Test
+    void emailChangedNoticeWithBlankOldEmailIsSkippedEvenWhenDirectoryHasNewEmail() {
+        MailUserView user = new MailUserView();
+        user.setNickname("Stellar");
+        user.setEmail("new@b.com");
+        when(directoryMapper.findById(7L)).thenReturn(Optional.of(user));
+
+        MailEnqueueResult result = service.sendEmailChangedNotice(7L, "  ", "new@b.com", NOW, "email-changed:1");
+
+        assertThat(result.status()).isEqualTo("SKIPPED");
+        assertThat(result.reason()).isEqualTo("EMPTY_EMAIL");
+        verifyNoInteractions(outboxMapper);
+    }
+
+    @Test
+    void blankToEmailFallsBackToDirectoryEmailWhenPresent() {
+        // 回归：I2 封禁申诉通知固定传 null toEmail，调用方不该因此被 EMPTY_EMAIL 静默丢弃——
+        // 只要目录里查得到邮箱（t_user.email），就该用它兜底发信
+        MailUserView user = new MailUserView();
+        user.setNickname("Stellar");
+        user.setEmail("a@b.com");
+        when(directoryMapper.findById(7L)).thenReturn(Optional.of(user));
+
+        MailEnqueueResult result = service.sendPasswordChangedNotice(7L, null, NOW, "notice:fallback");
+
+        assertThat(result.status()).isEqualTo("QUEUED");
+        ArgumentCaptor<EmailOutbox> captor = ArgumentCaptor.forClass(EmailOutbox.class);
+        verify(outboxMapper).insert(captor.capture());
+        assertThat(captor.getValue().getToEmail()).isEqualTo("a@b.com");
+    }
+
+    @Test
+    void explicitToEmailTakesPriorityOverDirectoryEmail() {
+        // 显式传入的 toEmail（如用户改邮箱场景的 newEmail）不能被目录里的旧邮箱覆盖
+        MailUserView user = new MailUserView();
+        user.setNickname("Stellar");
+        user.setEmail("{{EMAIL_old}}");
+        when(directoryMapper.findById(7L)).thenReturn(Optional.of(user));
+
+        MailEnqueueResult result = service.sendPasswordChangedNotice(
+                7L, "{{EMAIL_explicit}}", NOW, "notice:explicit");
+
+        assertThat(result.status()).isEqualTo("QUEUED");
+        ArgumentCaptor<EmailOutbox> captor = ArgumentCaptor.forClass(EmailOutbox.class);
+        verify(outboxMapper).insert(captor.capture());
+        assertThat(captor.getValue().getToEmail()).isEqualTo("{{EMAIL_explicit}}");
+    }
+
+    @Test
+    void blankToEmailAndNoDirectoryEmailIsStillSkipped() {
+        // 目录里也确实没邮箱（手机号/第三方账号）：仍要静默跳过，不能升级成异常
+        MailUserView user = new MailUserView();
+        user.setNickname("Stellar");
+        when(directoryMapper.findById(7L)).thenReturn(Optional.of(user));
+
+        MailEnqueueResult result = service.sendPasswordChangedNotice(7L, null, NOW, "notice:no-email");
+
+        assertThat(result.status()).isEqualTo("SKIPPED");
+        assertThat(result.reason()).isEqualTo("EMPTY_EMAIL");
+        verify(outboxMapper, never()).insert(any(EmailOutbox.class));
+    }
+
+    @Test
+    void appealResolvedNoticeWithNullToEmailResolvesDirectoryEmailAndStaysTransactional() {
+        // P0 回归：I2 封禁申诉通知固定传 null toEmail（AppealResolvedEvent 无邮箱字段）。
+        // 若 insert() 退回到「先判空 toEmail 再查目录」，这里会直接 SKIPPED(EMPTY_EMAIL)，
+        // 线上所有封禁申诉结果都会静默丢弃——必须真实落 outbox 且 toEmail 来自 t_user.email。
+        MailUserView banned = new MailUserView();
+        banned.setNickname("Stellar");
+        banned.setEmail("a@b.com");
+        when(directoryMapper.findById(7L)).thenReturn(Optional.of(banned));
+
+        MailEnqueueResult result = service.sendAppealResolvedNotice(
+                7L, null, true, "账号封禁", "已核实误判，账号已解封", NOW, "APPEAL:88");
+
+        assertThat(result.status()).isEqualTo("QUEUED");
+        ArgumentCaptor<EmailOutbox> captor = ArgumentCaptor.forClass(EmailOutbox.class);
+        verify(outboxMapper).insert(captor.capture());
+        EmailOutbox row = captor.getValue();
+        assertThat(row.getToEmail()).isEqualTo("a@b.com");
+        assertThat(row.getTemplateCode()).isEqualTo("APPEAL_RESOLVED");
+        // 事务性通道：必须 bypass 偏好/退订，否则关过邮件总开关的封禁用户永远收不到申诉结果
+        assertThat(row.getTransactional()).isEqualTo(1);
+        assertThat(row.getCategory()).isEqualTo("SECURITY");
+        assertThat(row.getDedupeKey()).isEqualTo("APPEAL:88");
+    }
+
     @Test
     void duplicateReturnsExistingOutboxId() {
         when(outboxMapper.findIdByDedupeKey("notice:1")).thenReturn(77L);

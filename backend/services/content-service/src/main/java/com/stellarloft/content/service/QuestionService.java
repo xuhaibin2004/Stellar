@@ -1,6 +1,7 @@
 package com.stellarloft.content.service;
 
 import com.stellarloft.common.api.PageResult;
+import com.stellarloft.content.vo.AppealRestoreOutcome;
 import com.stellarloft.content.vo.QuestionAdminRef;
 import com.stellarloft.content.dto.QuestionCreateRequest;
 import com.stellarloft.content.vo.QuestionDetailResponse;
@@ -145,6 +146,17 @@ public interface QuestionService {
      * @throws com.stellarloft.common.api.BizException 备注 10001；非 PENDING 20005
      */
     void rejectReview(Long questionId, String note);
+
+    /**
+     * 申诉通过后恢复发布：仅允许 {@code REJECTED -> PUBLISHED}；锁序/计数口径与 {@link #approveReview(Long)}
+     * 一致（板块 requireActive -> FOR UPDATE 锁问题行 -> 校验 boardId 未漂移），不重复发声望。
+     *
+     * <p>幂等：已是 PUBLISHED 时返回 {@link com.stellarloft.content.vo.AppealRestoreOutcome#ALREADY_RESTORED}，
+     * 不报错、不重复计数。DRAFT / PENDING / HIDDEN 等其他状态抛 {@code STATE_NOT_ALLOWED}（20005）。
+     *
+     * @throws com.stellarloft.common.api.BizException 问题不存在(20004)；非 REJECTED 且非 PUBLISHED(20005)
+     */
+    AppealRestoreOutcome approveRejectedFromAppeal(Long questionId);
 
     /**
      * 标签合并的 qa 侧步骤（审核运营轮次新增）：把 source 标签的问题关联行迁移到 target

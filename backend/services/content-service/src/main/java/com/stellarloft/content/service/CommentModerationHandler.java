@@ -1,5 +1,7 @@
 package com.stellarloft.content.service;
 
+import com.stellarloft.content.map.ContentOwnershipMapper;
+import com.stellarloft.content.map.ContentOwnershipRow;
 import com.stellarloft.content.vo.CommentRef;
 import com.stellarloft.content.service.CommentService;
 import com.stellarloft.moderation.api.ModerationTargetHandler;
@@ -15,6 +17,7 @@ import org.springframework.stereotype.Component;
 public class CommentModerationHandler implements ModerationTargetHandler {
 
     private final CommentService commentService;
+    private final ContentOwnershipMapper ownershipMapper;
 
     @Override
     public String targetType() {
@@ -33,6 +36,13 @@ public class CommentModerationHandler implements ModerationTargetHandler {
         return new AdminTargetRef(ref.id(), ref.authorId(), null, null,
                 null, null, null,
                 new TargetParents(ref.postId(), null, null, ref.id(), null, null));
+    }
+
+    @Override
+    public TargetOwnership ownership(Long targetId) {
+        ContentOwnershipRow row = ownershipMapper.selectCommentOwnership(targetId);
+        return row == null ? null
+                : new TargetOwnership(targetId, row.getAuthorId(), Boolean.TRUE.equals(row.getDeleted()));
     }
 
     @Override

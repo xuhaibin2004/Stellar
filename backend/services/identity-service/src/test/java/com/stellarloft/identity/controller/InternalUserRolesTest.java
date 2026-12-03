@@ -41,7 +41,8 @@ class InternalUserRolesTest {
 
     private final UserService userService = mock(UserService.class);
     private final InternalUserController controller =
-            new InternalUserController(userService, mock(BlockService.class), mock(InboxGuard.class));
+            new InternalUserController(userService, mock(com.stellarloft.identity.service.AuthService.class),
+                    mock(BlockService.class), mock(InboxGuard.class));
 
     @Test
     void rolesOfPassesCollectionThrough() {

@@ -1,5 +1,6 @@
 package com.stellarloft.notification.api;
 
+import com.stellarloft.governance.event.AppealResolvedEvent;
 import com.stellarloft.identity.event.AccountPunishmentLiftedEvent;
 import org.junit.jupiter.api.Test;
 
@@ -47,5 +48,14 @@ class NotificationEventTypesTest {
     void unknownTypeStillReturnsNull() {
         assertThat(NotificationEventTypes.eventClassOf("NOPE")).isNull();
         assertThat(NotificationEventTypes.eventClassOf(null)).isNull();
+    }
+
+    @Test
+    void appealResolvedTypeMapsToItsEventRecordAndFitsTheColumn() {
+        // 回归：USER_BAN 申诉安全邮件链路排查中发现的关联缺口——
+        // 本常量此前只在实现代码里登记，契约测试从未断言过映射本身
+        assertThat(NotificationEventTypes.eventClassOf(NotificationEventTypes.APPEAL_RESOLVED))
+                .isEqualTo(AppealResolvedEvent.class);
+        assertThat(NotificationEventTypes.APPEAL_RESOLVED.length()).isLessThanOrEqualTo(24);
     }
 }

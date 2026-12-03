@@ -84,6 +84,14 @@ public class Notification {
     /** 系统通知（本轮无入口，仅保留类型） */
     public static final String TYPE_SYSTEM = "SYSTEM";
 
+    /**
+     * 申诉系统新增：申诉审理完成（通过 / 驳回）。
+     *
+     * <p>15 字符 ≤ {@code VARCHAR(24)} 列宽。与 {@code REPORT_RESULT} 同性质：
+     * 属于治理 / 安全类，必须列入 {@code BLOCK_EXEMPT_TYPES}（用户拉黑版主后仍要收到申诉结果）。
+     */
+    public static final String TYPE_APPEAL_RESOLVED = "APPEAL_RESOLVED";
+
     @TableId
     private Long id;
 

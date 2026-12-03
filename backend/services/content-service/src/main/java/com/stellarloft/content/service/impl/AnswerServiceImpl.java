@@ -635,6 +635,49 @@ public class AnswerServiceImpl implements AnswerService {
                 answerId, answer.getQuestionId(), answer.getAuthorId());
     }
 
+    @Override
+    public com.stellarloft.content.vo.AppealRestoreOutcome approveRejectedFromAppeal(Long answerId) {
+        Answer pre = requireAnswerRow(answerId);
+        record RestoreOutcome(Answer answer, com.stellarloft.content.vo.AppealRestoreOutcome outcome) {
+        }
+        RestoreOutcome result = transactionTemplate.execute(status -> {
+            LockedQuestion locked = lockQuestionWithBoard(pre.getQuestionId());
+            Question question = locked.question();
+            Answer answer = requireAnswerForUpdate(answerId);
+            // 幂等：已恢复发布直接返回 ALREADY_RESTORED，不报错、不重复计数/声望
+            if (Answer.STATUS_PUBLISHED.equals(answer.getStatus())) {
+                return new RestoreOutcome(answer, com.stellarloft.content.vo.AppealRestoreOutcome.ALREADY_RESTORED);
+            }
+            if (!Answer.STATUS_REJECTED.equals(answer.getStatus())) {
+                throw new BizException(ErrorCode.STATE_NOT_ALLOWED, "仅被驳回的回答可通过申诉恢复发布");
+            }
+            requirePublishedQuestion(question);
+            locked.board().requireActive();
+            userService.requireActiveUser(answer.getAuthorId());
+            LocalDateTime reviewedAt = LocalDateTime.now();
+            answerMapper.update(null, new LambdaUpdateWrapper<Answer>()
+                    .eq(Answer::getId, answerId)
+                    .set(Answer::getStatus, Answer.STATUS_PUBLISHED)
+                    .set(Answer::getReviewedAt, reviewedAt)
+                    .set(Answer::getReviewNote, null));
+            questionMapper.adjustAnswerCount(answer.getQuestionId(), 1);
+            // 口径与 approveReview 一致，但故意不发 QUESTION_ANSWERED 声望事件——
+            // 避免「审核通过 + 申诉通过」两次加分（见 approveRejectedFromAppeal 的接口文档）。
+            eventPublisher.publishEvent(new UserInteractionSyncEvent(List.of(
+                    new UserInteractionSyncEvent.AdjustAnswerCount(answer.getAuthorId(), 1))));
+            log.info("申诉通过恢复发布: answerId={}, questionId={}, authorId={}",
+                    answerId, answer.getQuestionId(), answer.getAuthorId());
+            return new RestoreOutcome(answer, com.stellarloft.content.vo.AppealRestoreOutcome.RESTORED);
+        });
+
+        if (result.outcome() == com.stellarloft.content.vo.AppealRestoreOutcome.RESTORED) {
+            Question question = requireQuestionRow(pre.getQuestionId());
+            mentionService.onAnswerPublished(question.getId(), answerId, result.answer().getAuthorId(),
+                    question.getTitle(), result.answer().getContentMd(), question.getAuthorId());
+        }
+        return result.outcome();
+    }
+
     // ===== 内部辅助 =====
 
     /** 取未删除的回答行（含 HIDDEN，供治理动作使用）；不存在/已删除 → 20004 */

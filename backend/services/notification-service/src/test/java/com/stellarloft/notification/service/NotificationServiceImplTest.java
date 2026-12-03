@@ -9,6 +9,7 @@ import com.stellarloft.common.api.ErrorCode;
 import com.stellarloft.content.event.MentionEvent;
 import com.stellarloft.content.event.PostLikedEvent;
 import com.stellarloft.governance.event.AccountPunishedEvent;
+import com.stellarloft.governance.event.AppealResolvedEvent;
 import com.stellarloft.governance.event.ContentModeratedEvent;
 import com.stellarloft.governance.event.ContentReviewedEvent;
 import com.stellarloft.governance.event.ReportResolvedEvent;
@@ -178,6 +179,63 @@ class NotificationServiceImplTest {
 
         verify(notificationMapper, never()).insert(any(Notification.class));
         assertThat(intercepted("by_actor")).isEqualTo(1.0);
+    }
+
+    // ===== 申诉结果通知（申诉系统） =====
+
+    @Test
+    void appealResolvedPersistsTypeAndContentForRestoredStatus() {
+        stubInsert();
+
+        NotificationResponse resp = service.onAppealResolved(new AppealResolvedEvent(88L, 1L, 2L,
+                "CONTENT_HIDE", "POST", 100L, null, "标题", true, "同意恢复", "RESTORED"));
+
+        assertThat(resp).isNotNull();
+        ArgumentCaptor<Notification> captor = ArgumentCaptor.forClass(Notification.class);
+        verify(notificationMapper).insert(captor.capture());
+        assertThat(captor.getValue().getType()).isEqualTo(Notification.TYPE_APPEAL_RESOLVED);
+        assertThat(captor.getValue().getContent()).contains("内容隐藏").contains("已恢复");
+        // 无业务目标列：跳转固定 /appeals/mine
+        assertThat(captor.getValue().getPostId()).isNull();
+    }
+
+    @Test
+    void appealResolvedRejectContentCarriesHandleNote() {
+        stubInsert();
+
+        service.onAppealResolved(new AppealResolvedEvent(88L, 1L, 2L, "USER_MUTE", "USER", 1L,
+                null, "账号处罚", false, "证据不足", "NONE"));
+
+        ArgumentCaptor<Notification> captor = ArgumentCaptor.forClass(Notification.class);
+        verify(notificationMapper).insert(captor.capture());
+        assertThat(captor.getValue().getContent()).contains("未通过").contains("证据不足");
+    }
+
+    @Test
+    void appealResolvedManualRequiredTellsUserToRepublish() {
+        stubInsert();
+
+        service.onAppealResolved(new AppealResolvedEvent(88L, 1L, 2L, "CONTENT_DELETE", "COMMENT", 100L,
+                null, "已删", true, null, "MANUAL_REQUIRED"));
+
+        ArgumentCaptor<Notification> captor = ArgumentCaptor.forClass(Notification.class);
+        verify(notificationMapper).insert(captor.capture());
+        assertThat(captor.getValue().getContent()).contains("重新发布");
+    }
+
+    /** 拉黑豁免：用户拉黑审理人后仍然必须收到申诉结果（与 REPORT_RESULT 同性质） */
+    @Test
+    void appealResolvedIsExemptFromBlockFilter() {
+        stubInsert();
+        when(blockFacade.findBlockedPairs(any())).thenReturn(Set.of(new BlockPair(1L, 2L)));
+
+        NotificationResponse resp = service.onAppealResolved(new AppealResolvedEvent(88L, 1L, 2L,
+                "USER_BAN", "USER", 1L, null, "账号处罚", true, null, "RESTORED"));
+
+        assertThat(resp).isNotNull();
+        verify(notificationMapper).insert(any(Notification.class));
+        // 豁免后根本不应发起拉黑查询
+        verifyNoInteractions(blockFacade);
     }
 
     // ===== 拉黑后清理历史未读社交通知 =====

@@ -2,7 +2,9 @@
   {
     "apiName": "stellar_auth_api",
     "predicateItems": [
-      { "pattern": "/api/auth/**", "matchStrategy": 1 }
+      { "pattern": "/api/auth/**", "matchStrategy": 1 },
+      { "pattern": "/api/appeals/ban", "matchStrategy": 0, "method": "POST" },
+      { "pattern": "/api/appeals/ban/status", "matchStrategy": 0, "method": "POST" }
     ]
   },
   {
@@ -48,7 +50,8 @@
       { "pattern": "/api/messages/*", "matchStrategy": 1, "method": "DELETE" },
       { "pattern": "/api/conversations/*/messages", "matchStrategy": 1, "method": "POST" },
       { "pattern": "/api/conversations/*/read", "matchStrategy": 1, "method": "POST" },
-      { "pattern": "/api/conversations/*", "matchStrategy": 1, "method": "DELETE" }
+      { "pattern": "/api/conversations/*", "matchStrategy": 1, "method": "DELETE" },
+      { "pattern": "/api/appeals", "matchStrategy": 0, "method": "POST" }
     ]
   },
   {

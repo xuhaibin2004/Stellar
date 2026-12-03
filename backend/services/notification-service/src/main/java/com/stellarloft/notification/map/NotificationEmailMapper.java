@@ -35,7 +35,8 @@ public final class NotificationEmailMapper {
             case Notification.TYPE_ANSWER_QUESTION, Notification.TYPE_ACCEPT_ANSWER -> MailCategoryRef.QA;
             case Notification.TYPE_FOLLOW_USER -> MailCategoryRef.FOLLOW;
             case Notification.TYPE_REPORT_RESULT, Notification.TYPE_CONTENT_MODERATED,
-                 Notification.TYPE_CONTENT_REVIEWED, Notification.TYPE_ACCOUNT_PUNISHED -> MailCategoryRef.SECURITY;
+                 Notification.TYPE_CONTENT_REVIEWED, Notification.TYPE_ACCOUNT_PUNISHED,
+                 Notification.TYPE_APPEAL_RESOLVED -> MailCategoryRef.SECURITY;
             default -> null;
         };
     }
@@ -113,6 +114,12 @@ public final class NotificationEmailMapper {
         boolean report = Notification.TYPE_REPORT_RESULT.equals(notificationType) || "REPORT".equals(groupKeyName);
         if (report) {
             return "/reports/mine";
+        }
+        // 申诉结果跳「我的申诉」：必须放在 postId 分支之前——申诉单可能带 contextId 之外的业务 ID，
+        // 且申诉没有 post 维度，落到下面的 /posts/{id} 会 404
+        boolean appeal = Notification.TYPE_APPEAL_RESOLVED.equals(notificationType) || "APPEAL".equals(groupKeyName);
+        if (appeal) {
+            return "/appeals/mine";
         }
         if (postId != null) {
             return "/posts/" + postId + (commentId != null ? "#comment-" + commentId : "");

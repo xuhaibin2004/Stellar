@@ -6,6 +6,9 @@ import com.stellarloft.common.api.BizException;
 import com.stellarloft.common.api.ErrorCode;
 import com.stellarloft.common.api.PageResult;
 import com.stellarloft.common.remote.RemoteErrors;
+import com.stellarloft.identity.api.BannedAccountSnapshot;
+import com.stellarloft.identity.api.BannedAccountVerifyRequest;
+import com.stellarloft.identity.api.UserPunishmentSnapshot;
 import com.stellarloft.identity.api.AdminReputationAdjustResponse;
 import com.stellarloft.identity.api.AdminUserItem;
 import com.stellarloft.identity.api.UserBrief;
@@ -117,6 +120,23 @@ public class UserFeignFacade implements UserFacade {
     @Override
     public AdminReputationAdjustResponse adjustReputationByAdmin(Long operatorId, Long targetId, int delta, String reason) {
         return unwrap(call(() -> api.adjustReputationByAdmin(targetId, operatorId, delta, reason)));
+    }
+
+    /**
+     * 申诉系统：无登录态封禁凭证核验（{@code POST /api/appeals/ban} 入口）。
+     *
+     * <p>安全语义全部在 identity 侧（三维度限流 + 哑哈希 + 统一 BAD_CREDENTIALS），本方法只做
+     * 透传：<b>不降级、不缓存</b>——账号密码错误必须让申诉人知道，否则无法填写正确凭证。
+     */
+    @Override
+    public BannedAccountSnapshot verifyBannedCredentials(BannedAccountVerifyRequest request) {
+        return unwrap(call(() -> api.verifyBannedCredentials(request)));
+    }
+
+    /** 申诉系统：实时处罚态快照。不降级、不缓存（处罚状态必须实时）。 */
+    @Override
+    public UserPunishmentSnapshot punishmentStatus(Long userId) {
+        return unwrap(call(() -> api.punishmentStatus(userId)));
     }
 
     private <T> ApiResponse<T> call(RemoteCall<ApiResponse<T>> call) {

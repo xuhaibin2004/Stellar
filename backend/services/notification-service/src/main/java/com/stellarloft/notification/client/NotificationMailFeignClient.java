@@ -1,9 +1,11 @@
 package com.stellarloft.notification.client;
 
 import com.stellarloft.common.api.ApiResponse;
+import com.stellarloft.mail.api.AccountNoticeMailRequest;
 import com.stellarloft.mail.api.DigestMailTriggerDto;
 import com.stellarloft.mail.api.InternalDigestMailTriggerRequest;
 import com.stellarloft.mail.api.InternalMailTriggerRequest;
+import com.stellarloft.mail.api.MailEnqueueResult;
 import com.stellarloft.mail.api.MailTriggerDto;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -62,6 +64,26 @@ public class NotificationMailFeignClient implements NotificationMailClient {
                 groups);
         runSafely("DIGEST_MAIL", trigger.recipientId(), trigger.digestId(),
                 () -> mailFeignApi.enqueueDigest(request));
+    }
+
+    @Override
+    public MailEnqueueResult sendAccountNotice(AccountNoticeMailRequest request) {
+        if (request == null || request.userId() == null) {
+            return null;
+        }
+        try {
+            ApiResponse<MailEnqueueResult> response = mailFeignApi.sendAccountNotice(request);
+            if (response == null || response.code() != 0) {
+                log.warn("stellar-mail I2 账号通知入队失败（fail-open 降级）: noticeType={}, userId={}, code={}",
+                        request.noticeType(), request.userId(), response == null ? -1 : response.code());
+                return null;
+            }
+            return response.data();
+        } catch (Exception e) {
+            log.warn("stellar-mail I2 账号通知不可用（fail-open 降级）: noticeType={}, userId={}, err={}",
+                    request.noticeType(), request.userId(), e.getClass().getSimpleName());
+            return null;
+        }
     }
 
     private void runSafely(String op, Long recipientId, Long refId, Supplier<ApiResponse<Void>> call) {

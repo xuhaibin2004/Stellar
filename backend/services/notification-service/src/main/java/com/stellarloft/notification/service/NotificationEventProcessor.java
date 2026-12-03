@@ -15,6 +15,7 @@ import com.stellarloft.content.event.QuestionCommentCreatedEvent;
 import com.stellarloft.content.event.QuestionCommentVotedEvent;
 import com.stellarloft.governance.event.AccountPunishedEvent;
 import com.stellarloft.governance.event.AnnouncementPopupEvent;
+import com.stellarloft.governance.event.AppealResolvedEvent;
 import com.stellarloft.governance.event.ContentModeratedEvent;
 import com.stellarloft.governance.event.ContentReviewedEvent;
 import com.stellarloft.governance.event.ReportResolvedEvent;
@@ -22,8 +23,10 @@ import com.stellarloft.identity.event.AccountPunishmentLiftedEvent;
 import com.stellarloft.identity.event.BadgeAwardedEvent;
 import com.stellarloft.identity.event.UserBlockedEvent;
 import com.stellarloft.identity.event.UserFollowedEvent;
+import com.stellarloft.mail.api.AccountNoticeMailRequest;
 import com.stellarloft.mail.api.MailCategoryRef;
 import com.stellarloft.mail.api.MailTriggerDto;
+import com.stellarloft.notification.api.AppealTypeRef;
 import com.stellarloft.notification.api.NotificationEventTypes;
 import com.stellarloft.notification.client.NotificationMailClient;
 import com.stellarloft.notification.map.NotificationEmailMapper;
@@ -141,6 +144,7 @@ public class NotificationEventProcessor {
                 ReportResolvedEvent e = (ReportResolvedEvent) event;
                 push(e.reporterId(), notificationService.onReportResolved(e));
             }
+            case NotificationEventTypes.APPEAL_RESOLVED -> processAppealResolved((AppealResolvedEvent) event);
             case "ACCOUNT_PUNISHED" -> {
                 AccountPunishedEvent e = (AccountPunishedEvent) event;
                 push(e.recipientId(), notificationService.onAccountPunished(e));
@@ -180,9 +184,57 @@ public class NotificationEventProcessor {
         }
     }
 
+    /**
+     * 申诉审理完成：始终写 {@code t_notification} + SSE；邮件按类型分流。
+     *
+     * <p><b>USER_BAN 不发 I3 通知邮件</b>：被封禁用户看不了站内信，而 {@code SECURITY} 通知邮件
+     * 仍受「邮件总开关」约束（{@code EmailPreferenceServiceImpl#isEnabled}），关过总开关的用户
+     * 永远收不到申诉结果。改走 I2 事务性通道（{@code transactional=1}，完全绕过偏好）。
+     *
+     * <p>其余类型走 I3 {@code SECURITY} 分类（该类已豁免小时限流与免打扰）。
+     */
+    private void processAppealResolved(AppealResolvedEvent event) {
+        NotificationResponse created = notificationService.onAppealResolved(event);
+        if (created == null) {
+            return;
+        }
+        if (AppealTypeRef.isBanAppeal(event.appealType())) {
+            // 显式传 null 类别 = 不发 I3，避免与下面的 I2 事务性邮件双发
+            push(event.recipientId(), created, null);
+            AfterCommitExecutor.run("notification-appeal-notice",
+                    () -> sendBanAppealResultNotice(event));
+        } else {
+            push(event.recipientId(), created, MailCategoryRef.SECURITY);
+        }
+    }
+
+    /**
+     * 封禁申诉结果安全邮件（I2）：事务性通道，绕过邮件偏好与退订。
+     *
+     * <p>失败只记 WARN：申诉终态已落库，邮件是补充通道，不能因为邮件服务抖动让 Outbox 重试
+     * 整条事件（重试会重复写站内信）。
+     *
+     * <p><b>第 3、4 参（toEmail / newEmail）刻意传 null</b>：{@code AppealResolvedEvent} /
+     * {@code UserBrief} 本身不携带邮箱字段，这里没有收件地址可传。下游
+     * {@code AccountMailServiceImpl.insert()} 会按 {@code userId} 反查
+     * {@code MailUserDirectoryMapper}（{@code t_user.email}）兜底取得真实邮箱，只有目录里也确实
+     * 没邮箱（手机号 / 第三方登录账号）才会 {@code SKIPPED(EMPTY_EMAIL)}。不要误以为这是遗漏而
+     * 去改事件契约补邮箱字段——兜底查询已覆盖这条路径。
+     */
+    private void sendBanAppealResultNotice(AppealResolvedEvent event) {
+        try {
+            notificationMailClient.sendAccountNotice(new AccountNoticeMailRequest(
+                    AccountNoticeMailRequest.NOTICE_TYPE_APPEAL_RESOLVED,
+                    event.recipientId(), null, null, LocalDateTime.now(clock),
+                    "APPEAL:" + event.appealId(), event.approved(), event.handleNote()));
+        } catch (Exception e) {
+            log.warn("封禁申诉结果邮件入队失败: appealId={}, recipientId={}",
+                    event.appealId(), event.recipientId(), e);
+        }
+    }
+
     /** 全站公告弹窗：绝不写 t_notification / 邮件，仅经 SSE 广播唤醒在线用户（离线由 pending-popups 兜底） */
-    private void processAnnouncementPopup(AnnouncementPopupEvent event) {
-        if (event.popupExpiresAt() != null && !event.popupExpiresAt().isAfter(LocalDateTime.now(clock))) {
+    private void processAnnouncementPopup(AnnouncementPopupEvent event) {        if (event.popupExpiresAt() != null && !event.popupExpiresAt().isAfter(LocalDateTime.now(clock))) {
             log.info("公告弹窗已过截止时间，跳过广播: announcementId={}", event.announcementId());
             return;
         }

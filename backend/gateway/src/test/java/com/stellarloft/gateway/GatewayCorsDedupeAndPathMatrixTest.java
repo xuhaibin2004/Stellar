@@ -135,7 +135,17 @@ class GatewayCorsDedupeAndPathMatrixTest {
             "/api/admin/users/42/role",
             "/api/admin/users/42/disable",
             "/api/admin/users/42/enable",
-            "/api/admin/users/42/reputation"
+            "/api/admin/users/42/reputation",
+            "/api/appeals",
+            "/api/appeals/ban",
+            "/api/appeals/ban/status",
+            "/api/appeals/mine",
+            "/api/appeals/42",
+            "/api/appeals/42/withdraw",
+            "/api/admin/appeals",
+            "/api/admin/appeals/counts",
+            "/api/admin/appeals/42",
+            "/api/admin/appeals/42/resolve"
     })
     void routesGovernanceEndpointsToStellarGovernanceRoute(String path) {
         assertThat(firstMatchingRouteId(path)).isEqualTo("stellar-governance-route");

@@ -143,6 +143,16 @@ public class InternalMailController {
                     userId, request.toEmail(), request.occurredAt(), dedupeKey);
             case "ACCOUNT_UNBANNED" -> accountMailService.sendAccountUnbannedNotice(
                     userId, request.toEmail(), request.occurredAt(), dedupeKey);
+            case AccountNoticeMailRequest.NOTICE_TYPE_APPEAL_RESOLVED -> {
+                // 申诉结果必须带结论：正文不能含糊（封禁用户只有这一条通道能看到结果）
+                if (request.appealApproved() == null) {
+                    throw new BizException(ErrorCode.VALIDATION_FAILED,
+                            "APPEAL_RESOLVED 必须提供 appealApproved");
+                }
+                yield accountMailService.sendAppealResolvedNotice(userId, request.toEmail(),
+                        request.appealApproved(), "账号封禁", request.appealHandleNote(),
+                        request.occurredAt(), dedupeKey);
+            }
             default -> throw new BizException(ErrorCode.VALIDATION_FAILED, "不支持的账号通知类型");
         };
         return ApiResponse.ok(result);

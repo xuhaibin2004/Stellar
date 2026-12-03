@@ -3,7 +3,10 @@ package com.stellarloft.governance.client;
 import com.stellarloft.common.cache.UserSnapshotCache;
 import com.stellarloft.identity.api.AdminReputationAdjustResponse;
 import com.stellarloft.identity.api.AdminUserItem;
+import com.stellarloft.identity.api.BannedAccountSnapshot;
+import com.stellarloft.identity.api.BannedAccountVerifyRequest;
 import com.stellarloft.identity.api.ReputationLevel;
+import com.stellarloft.identity.api.UserPunishmentSnapshot;
 import org.junit.jupiter.api.Test;
 
 import java.time.LocalDateTime;
@@ -95,6 +98,30 @@ class CachingUserFacadeTest {
         assertThat(facade.rolesOf(List.of(10L, 11L))).isEqualTo(Map.of(10L, "USER"));
 
         verify(delegate).rolesOf(List.of(10L, 11L));
+        verifyNoInteractions(cache);
+    }
+
+    @Test
+    void verifyBannedCredentialsIsRealtimeDirectCallAndNeverTouchesCache() {
+        BannedAccountVerifyRequest request = new BannedAccountVerifyRequest("stellar_dev", "pwd", "1.2.3.4", "UA");
+        BannedAccountSnapshot snapshot = new BannedAccountSnapshot(7L, LocalDateTime.of(2099, 1, 1, 0, 0), "spam");
+        when(delegate.verifyBannedCredentials(request)).thenReturn(snapshot);
+
+        assertThat(facade.verifyBannedCredentials(request)).isSameAs(snapshot);
+
+        verify(delegate).verifyBannedCredentials(request);
+        verifyNoInteractions(cache);
+    }
+
+    @Test
+    void punishmentStatusIsRealtimeDirectCallAndNeverTouchesCache() {
+        UserPunishmentSnapshot snapshot = new UserPunishmentSnapshot(7L, "BANNED",
+                LocalDateTime.of(2099, 1, 1, 0, 0), null, "spam");
+        when(delegate.punishmentStatus(7L)).thenReturn(snapshot);
+
+        assertThat(facade.punishmentStatus(7L)).isSameAs(snapshot);
+
+        verify(delegate).punishmentStatus(7L);
         verifyNoInteractions(cache);
     }
 }

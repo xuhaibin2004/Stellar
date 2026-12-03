@@ -2,6 +2,9 @@ package com.stellarloft.governance.client;
 
 import com.stellarloft.common.api.ApiResponse;
 import com.stellarloft.common.api.PageResult;
+import com.stellarloft.identity.api.BannedAccountSnapshot;
+import com.stellarloft.identity.api.BannedAccountVerifyRequest;
+import com.stellarloft.identity.api.UserPunishmentSnapshot;
 import com.stellarloft.identity.api.AdminReputationAdjustResponse;
 import com.stellarloft.identity.api.AdminUserItem;
 import com.stellarloft.identity.api.UserBrief;
@@ -87,4 +90,17 @@ public interface UserFeignApi {
                                                                        @RequestParam("operatorId") Long operatorId,
                                                                        @RequestParam("delta") Integer delta,
                                                                        @RequestParam("reason") String reason);
+
+    // ===== 申诉系统（Phase 2）=====
+
+    /**
+     * 无登录态封禁凭证核验：{@code @FeignClient.path} 已是 {@code /internal/users}，
+     * 方法路径不得重复写 {@code /internal}。
+     */
+    @PostMapping("/verify-banned-credentials")
+    ApiResponse<BannedAccountSnapshot> verifyBannedCredentials(@RequestBody BannedAccountVerifyRequest request);
+
+    /** 实时处罚态快照（不走缓存 + 惰性到期） */
+    @GetMapping("/{userId}/punishment-status")
+    ApiResponse<UserPunishmentSnapshot> punishmentStatus(@PathVariable("userId") Long userId);
 }

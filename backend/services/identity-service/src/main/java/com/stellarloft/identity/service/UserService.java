@@ -2,6 +2,7 @@ package com.stellarloft.identity.service;
 
 import com.stellarloft.common.api.BizException;
 import com.stellarloft.common.api.ErrorCode;
+import com.stellarloft.identity.api.UserPunishmentSnapshot;
 import com.stellarloft.identity.api.AdminReputationAdjustResponse;
 import com.stellarloft.identity.api.AdminUserItem;
 import com.stellarloft.identity.api.UserFacade;
@@ -70,6 +71,18 @@ public interface UserService extends UserFacade {
      */
     AdminReputationAdjustResponse adjustReputationByAdmin(Long operatorId, Long targetId,
                                                           Integer delta, String reason);
+
+    /**
+     * 申诉系统：实时查询用户处罚态快照（{@code status} / {@code bannedUntil} / {@code mutedUntil} /
+     * {@code punishReason}）。
+     *
+     * <p><b>不走读缓存</b>——处罚状态必须实时，不能信任任何展示用缓存；查询前先执行一次
+     * 「到期懒性检查」（封禁 / 禁言到期即落库解除），再重读实体组装快照，确保调用方看到的
+     * 永远是「已过期即已解除」的一致视图。
+     *
+     * @throws com.stellarloft.common.api.BizException 20004 用户不存在
+     */
+    UserPunishmentSnapshot punishmentStatus(Long userId);
 
     /**
      * 批量查角色（治理运营轮次新增）：治理批量审核 / 批量处置的 O(1) 预检专用，

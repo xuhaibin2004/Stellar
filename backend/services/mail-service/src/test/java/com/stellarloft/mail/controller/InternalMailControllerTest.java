@@ -213,6 +213,36 @@ class InternalMailControllerTest {
     }
 
     @Test
+    void appealResolvedNoticeDispatchesToDedicatedMethodAndToleratesNullToEmail() {
+        // toEmail 刻意允许为 null（见类注释）：下游 AccountMailServiceImpl 会按 userId 查目录兜底邮箱，
+        // 不能在这一层把 null 升级成 400 校验失败
+        AccountNoticeMailRequest request = new AccountNoticeMailRequest(
+                AccountNoticeMailRequest.NOTICE_TYPE_APPEAL_RESOLVED, 7L, null, null, NOW,
+                "APPEAL:88", true, "审理通过");
+        when(accountMailService.sendAppealResolvedNotice(
+                7L, null, true, "账号封禁", "审理通过", NOW, "APPEAL:88"))
+                .thenReturn(MailEnqueueResult.queued(42L));
+
+        ApiResponse<MailEnqueueResult> response = controller.sendAccountNotice(request);
+
+        assertThat(response.data().status()).isEqualTo("QUEUED");
+        assertThat(response.data().outboxId()).isEqualTo(42L);
+        verify(accountMailService).sendAppealResolvedNotice(
+                7L, null, true, "账号封禁", "审理通过", NOW, "APPEAL:88");
+    }
+
+    @Test
+    void appealResolvedNoticeRejectsMissingApprovedFlag() {
+        // 申诉结果必须带结论：appealApproved 为 null 时必须 400，不能把「未定论」的邮件发出去
+        assertThatThrownBy(() -> controller.sendAccountNotice(new AccountNoticeMailRequest(
+                AccountNoticeMailRequest.NOTICE_TYPE_APPEAL_RESOLVED, 7L, null, null, NOW,
+                "APPEAL:88", null, null)))
+                .isInstanceOf(BizException.class);
+
+        verifyNoInteractions(accountMailService);
+    }
+
+    @Test
     void notificationEnqueueRejectsNullCategoryInsteadOfThrowingNpe() {
         assertThatThrownBy(() -> controller.enqueueNotification(new InternalMailTriggerRequest(
                 7L, null, 34L, "有人回复了你", "/notifications")))

@@ -28,6 +28,15 @@ class ModerationTargetTypeTest {
     }
 
     @Test
+    void appealIsAValidTargetTypeThatFitsTheColumn() {
+        // 用户申诉系统轮次：APPEAL_APPROVE/APPEAL_REJECT 落审计日志时 target_type=APPEAL，
+        // 漏进 ALL 会让「按申诉类别筛治理日志」把这些合法记录拦成 400
+        assertThat(ModerationTargetType.ALL).contains(ModerationTargetType.APPEAL);
+        assertThat(ModerationTargetType.isValid(ModerationTargetType.APPEAL)).isTrue();
+        assertThat(ModerationTargetType.APPEAL.length()).isLessThanOrEqualTo(16);
+    }
+
+    @Test
     void validatesMembersAndRejectsForeignValues() {
         for (String value : ModerationTargetType.ALL) {
             assertThat(ModerationTargetType.isValid(value)).as(value).isTrue();

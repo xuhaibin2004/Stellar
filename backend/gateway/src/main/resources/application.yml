@@ -92,14 +92,16 @@ spring:
               order: 3
               predicates:
                 - Path=/api/auth/**,/api/users/**,/api/account/**,/api/badges/**,/api/leaderboard/**,/api/admin/users/*/security,/api/admin/users/*/security/**,/api/admin/login-audits,/api/admin/login-audits/**,/api/admin/badges,/api/admin/badges/**,/api/admin/users/*/badges,/api/admin/users/*/badges/**
-            # 4. 治理服务：公告、举报、审核与后台治理；/api/admin/users/** 在 identity 的安全子路径之后；
+            # 4. 治理服务：公告、举报、审核、申诉与后台治理；/api/admin/users/** 在 identity 的安全子路径之后；
             #    /api/admin/content/batch 为治理批量处置精确路径（order 4 先于内容服务的 /api/admin/content/** 列表路由）；
-            #    /api/admin/sensitive-words 为动态词库后台（无 /api/** 兜底，必须显式列出，否则网关直接 404）
+            #    /api/admin/sensitive-words 为动态词库后台（无 /api/** 兜底，必须显式列出，否则网关直接 404）；
+            #    /api/appeals/**（用户申诉）与 /api/admin/appeals/**（申诉后台）放在最后，
+            #    避免与 content 的 /api/admin/content/** 抢匹配
             - id: stellar-governance-route
               uri: lb://stellar-governance
               order: 4
               predicates:
-                - Path=/api/announcements/**,/api/reports/**,/api/admin/reviews/**,/api/admin/reports/**,/api/admin/users/**,/api/admin/statistics/**,/api/admin/messages/**,/api/admin/logs/**,/api/admin/announcements/**,/api/admin/posts/**,/api/admin/questions/**,/api/admin/answers/**,/api/admin/comments/**,/api/admin/answer-comments/**,/api/admin/question-comments/**,/api/admin/content/batch,/api/admin/sensitive-words,/api/admin/sensitive-words/**
+                - Path=/api/announcements/**,/api/reports/**,/api/admin/reviews/**,/api/admin/reports/**,/api/admin/users/**,/api/admin/statistics/**,/api/admin/messages/**,/api/admin/logs/**,/api/admin/announcements/**,/api/admin/posts/**,/api/admin/questions/**,/api/admin/answers/**,/api/admin/comments/**,/api/admin/answer-comments/**,/api/admin/question-comments/**,/api/admin/content/batch,/api/admin/sensitive-words,/api/admin/sensitive-words/**,/api/appeals/**,/api/admin/appeals/**
             # SSE 长连接不受全局 300 秒响应超时限制
             - id: stellar-notification-sse-route
               uri: lb://stellar-notification

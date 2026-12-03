@@ -736,6 +736,46 @@ public class PostServiceImpl implements PostService {
     }
 
     @Override
+    public com.stellarloft.content.vo.AppealRestoreOutcome approveRejectedFromAppeal(Long postId) {
+        Post pre = requirePostRow(postId);
+        record RestoreOutcome(Post post, com.stellarloft.content.vo.AppealRestoreOutcome outcome) {
+        }
+        RestoreOutcome result = transactionTemplate.execute(status -> {
+            Board board = boardService.requireByIdForUpdate(pre.getBoardId());
+            Post post = requirePostForUpdate(postId);
+            // 幂等：已恢复发布（含被正常审核通过）直接返回 ALREADY_RESTORED，不报错、不重复计数
+            if (Post.STATUS_PUBLISHED.equals(post.getStatus())) {
+                return new RestoreOutcome(post, com.stellarloft.content.vo.AppealRestoreOutcome.ALREADY_RESTORED);
+            }
+            if (!Post.STATUS_REJECTED.equals(post.getStatus())) {
+                throw new BizException(ErrorCode.STATE_NOT_ALLOWED, "仅被驳回的帖子可通过申诉恢复发布");
+            }
+            if (!board.getId().equals(post.getBoardId())) {
+                throw new BizException(ErrorCode.STATE_NOT_ALLOWED, "内容状态已变化，请重试");
+            }
+            board.requireActive();
+            userService.requireActiveUser(post.getAuthorId());
+            LocalDateTime now = LocalDateTime.now();
+            postMapper.update(null, new LambdaUpdateWrapper<Post>()
+                    .eq(Post::getId, postId)
+                    .set(Post::getStatus, Post.STATUS_PUBLISHED)
+                    .set(Post::getPublishedAt, now)
+                    .set(Post::getReviewedAt, now)
+                    .set(Post::getReviewNote, null));
+            // REJECTED 期间从未计过数：恢复发布时一次性 +1，口径与 approveReview 一致，但不发声望
+            adjustCountsOnPublish(post.getAuthorId(), post.getBoardId(), loadTags(postId), 1);
+            log.info("申诉通过恢复发布: postId={}, authorId={}", postId, post.getAuthorId());
+            return new RestoreOutcome(post, com.stellarloft.content.vo.AppealRestoreOutcome.RESTORED);
+        });
+
+        if (result.outcome() == com.stellarloft.content.vo.AppealRestoreOutcome.RESTORED) {
+            mentionService.onPostPublished(postId, result.post().getAuthorId(),
+                    result.post().getTitle(), result.post().getContentMd());
+        }
+        return result.outcome();
+    }
+
+    @Override
     public PostInteractionCounts getInteractionCounts(Long postId) {
         Post post = requirePublishedPost(postId);
         return new PostInteractionCounts(post.getLikeCount(), post.getFavoriteCount());

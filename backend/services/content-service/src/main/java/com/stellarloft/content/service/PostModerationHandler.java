@@ -1,6 +1,8 @@
 package com.stellarloft.content.service;
 
 import com.stellarloft.common.api.PageResult;
+import com.stellarloft.content.map.ContentOwnershipMapper;
+import com.stellarloft.content.map.ContentOwnershipRow;
 import com.stellarloft.content.vo.PostAdminRef;
 import com.stellarloft.content.vo.PostRef;
 import com.stellarloft.content.vo.PostReviewItem;
@@ -20,6 +22,7 @@ import java.util.List;
 public class PostModerationHandler implements ModerationTargetHandler {
 
     private final PostService postService;
+    private final ContentOwnershipMapper ownershipMapper;
 
     @Override
     public String targetType() {
@@ -38,6 +41,13 @@ public class PostModerationHandler implements ModerationTargetHandler {
         return new AdminTargetRef(ref.id(), ref.authorId(), ref.title(), ref.status(),
                 ref.isPinned(), ref.isFeatured(), ref.isLocked(),
                 new TargetParents(ref.id(), null, null, null, null, null));
+    }
+
+    @Override
+    public TargetOwnership ownership(Long targetId) {
+        ContentOwnershipRow row = ownershipMapper.selectPostOwnership(targetId);
+        return row == null ? null
+                : new TargetOwnership(targetId, row.getAuthorId(), Boolean.TRUE.equals(row.getDeleted()));
     }
 
     @Override
@@ -77,6 +87,13 @@ public class PostModerationHandler implements ModerationTargetHandler {
     @Override
     public AdminTargetRef reject(Long targetId, String note) {
         postService.rejectReview(targetId, note);
+        return adminRef(targetId);
+    }
+
+    @Override
+    public AdminTargetRef approveRejected(Long targetId) {
+        // 申诉通过后恢复发布：仅接受 REJECTED -> PUBLISHED，幂等语义见 PostService#approveRejectedFromAppeal
+        postService.approveRejectedFromAppeal(targetId);
         return adminRef(targetId);
     }
 

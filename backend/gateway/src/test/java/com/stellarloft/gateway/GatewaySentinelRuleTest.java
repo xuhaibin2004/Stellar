@@ -105,6 +105,36 @@ class GatewaySentinelRuleTest {
     }
 
     @Test
+    void appealEndpointsAreCoveredByAuthAndWriteGroups() throws Exception {
+        // 申诉提交是写操作 → stellar_write_engagement_api；封禁申诉入口（含进度查询）是无登录态
+        // 凭证核验 → 必须额外落 stellar_auth_api，否则只有公共读限流，暴力猜密码不受限
+        ClassPathResource resource = new ClassPathResource("sentinel/stellar-gateway-gw-api-rules.json");
+        JsonNode groups = new ObjectMapper().readTree(resource.getInputStream());
+        JsonNode authGroup = null;
+        JsonNode writeGroup = null;
+        for (JsonNode group : groups) {
+            if ("stellar_auth_api".equals(group.path("apiName").asText())) {
+                authGroup = group;
+            }
+            if ("stellar_write_engagement_api".equals(group.path("apiName").asText())) {
+                writeGroup = group;
+            }
+        }
+        assertThat(authGroup).as("stellar_auth_api 组必须存在").isNotNull();
+        assertThat(writeGroup).as("stellar_write_engagement_api 组必须存在").isNotNull();
+
+        List<String> authPatterns = new java.util.ArrayList<>();
+        authGroup.path("predicateItems").forEach(item -> authPatterns.add(item.path("pattern").asText()));
+        assertThat(authPatterns).contains("/api/appeals/ban", "/api/appeals/ban/status", "/api/auth/**");
+
+        List<String> writePatterns = new java.util.ArrayList<>();
+        writeGroup.path("predicateItems").forEach(item -> writePatterns.add(item.path("pattern").asText()));
+        assertThat(writePatterns).contains("/api/appeals");
+        // 既有写接口不能被顺手删掉
+        assertThat(writePatterns).contains("/api/reports", "/api/posts/*/like");
+    }
+
+    @Test
     void nacosSentinelDatasourcesConfiguredForGatewayApiAndFlowRules() {
         assertThat(environment.getProperty("spring.cloud.sentinel.eager")).isEqualTo("true");
 

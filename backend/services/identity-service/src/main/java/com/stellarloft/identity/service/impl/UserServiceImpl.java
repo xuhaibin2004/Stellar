@@ -1,6 +1,7 @@
 package com.stellarloft.identity.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.stellarloft.identity.api.UserPunishmentSnapshot;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.stellarloft.common.api.BizException;
@@ -511,6 +512,20 @@ public class UserServiceImpl implements UserService {
         }
         throw new BizException(ErrorCode.ACCOUNT_MUTED,
                 "账号已被禁言至 " + mutedUntil.format(PUNISH_TIME_FORMAT) + "，期间不能发布内容");
+    }
+
+    @Override
+    public UserPunishmentSnapshot punishmentStatus(Long userId) {
+        // 申诉系统内部口径：不走缓存，先惰性解除到期封禁，再惰性清空到期禁言，最后读最新状态
+        User user = requireUserWithLazyUnban(userId);
+        LocalDateTime mutedUntil = user.getMutedUntil();
+        if (mutedUntil != null && !mutedUntil.isAfter(LocalDateTime.now())) {
+            // 影响 0 行 = 并发下已被别人解除禁言 / 改为封禁，重读一次拿最新状态，绝不自行假定已解除
+            punishmentExpiryService.expireMuteIfNeeded(userId);
+            user = requireUser(userId);
+        }
+        return new UserPunishmentSnapshot(user.getId(), user.getStatus(), user.getBannedUntil(),
+                user.getMutedUntil(), user.getPunishReason());
     }
 
     @Override

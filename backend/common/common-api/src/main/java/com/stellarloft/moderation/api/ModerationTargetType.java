@@ -57,9 +57,15 @@ public final class ModerationTargetType {
      */
     public static final String SENSITIVE_WORD = "SENSITIVE_WORD";
 
+    /**
+     * 申诉工单（第 N 轮新增）：用户针对封禁/禁言/内容隐藏/驳回/删除提交申诉，审理时写
+     * target_type=APPEAL、target_id=申诉单 ID（而非原内容目标），详见 t_appeal。
+     */
+    public static final String APPEAL = "APPEAL";
+
     public static final List<String> ALL = List.of(POST, COMMENT, QUESTION, ANSWER, USER, MESSAGE,
             ANSWER_COMMENT, QUESTION_COMMENT, REPORT, ANNOUNCEMENT, BOARD, TAG, BADGE, LOG,
-            SENSITIVE_WORD);
+            SENSITIVE_WORD, APPEAL);
 
     private ModerationTargetType() {
     }

@@ -13,6 +13,7 @@ import com.stellarloft.content.event.PostFavoritedEvent;
 import com.stellarloft.content.event.PostLikedEvent;
 import com.stellarloft.content.event.MentionEvent;
 import com.stellarloft.governance.event.AccountPunishedEvent;
+import com.stellarloft.governance.event.AppealResolvedEvent;
 import com.stellarloft.governance.event.ContentReviewedEvent;
 import com.stellarloft.governance.event.ContentModeratedEvent;
 import com.stellarloft.governance.event.ReportResolvedEvent;
@@ -40,6 +41,7 @@ import com.stellarloft.identity.api.UserBrief;
 import com.stellarloft.identity.event.UserFollowedEvent;
 import com.stellarloft.notification.client.BlockFeignFacade;
 import com.stellarloft.notification.client.UserFacade;
+import com.stellarloft.notification.api.AppealTypeRef;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DuplicateKeyException;
@@ -93,6 +95,7 @@ public class NotificationServiceImpl implements NotificationService {
      */
     private static final Set<String> BLOCK_EXEMPT_TYPES = Set.of(
             Notification.TYPE_REPORT_RESULT,
+            Notification.TYPE_APPEAL_RESOLVED,
             Notification.TYPE_CONTENT_MODERATED,
             Notification.TYPE_CONTENT_REVIEWED,
             Notification.TYPE_ACCOUNT_PUNISHED,
@@ -505,6 +508,50 @@ public class NotificationServiceImpl implements NotificationService {
                 .set(Notification::getIsRead, 1)
                 .set(Notification::getReadAt, LocalDateTime.now()));
         return ConversationConverter.toReadResult(countUnread(userId));
+    }
+
+    @Override
+    @Transactional
+    public NotificationResponse onAppealResolved(AppealResolvedEvent event) {
+        if (event == null || event.recipientId() == null) {
+            return null;
+        }
+        if (skip(event.recipientId(), event.operatorId())) {
+            return null;
+        }
+        // 审理人可能为空（历史数据 / 系统自动审理）：findActor(null) 会抛 500，让 Outbox 一路重试到 FAILED
+        UserBrief actor = event.operatorId() == null ? null : findActor(event.operatorId());
+        String content = appealResolvedContent(event);
+        // 无业务目标列（跳转固定 /appeals/mine）；一条申诉只会被审理一次，不去重
+        return persist(event.recipientId(), event.operatorId(), Notification.TYPE_APPEAL_RESOLVED,
+                null, null, null, null, null, null, content, false, actor);
+    }
+
+    /**
+     * 申诉结果文案：通过按「联动恢复结果」分三档，驳回带原因。
+     *
+     * <p>恢复结果取值与 governance 侧 {@code RestorationStatus} 逐字一致；notification 不能依赖
+     * 服务模块内的常量类，因此这里用字面量并集中在本方法，改动时两边一起改。
+     */
+    private static String appealResolvedContent(AppealResolvedEvent event) {
+        String label = AppealTypeRef.labelOf(event.appealType());
+        if (!event.approved()) {
+            String note = event.handleNote() == null || event.handleNote().isBlank()
+                    ? ""
+                    : "：" + event.handleNote();
+            return "你的「" + label + "」申诉未通过" + note;
+        }
+        String restoration = event.restorationStatus();
+        if ("RESTORED".equals(restoration)) {
+            return "你的「" + label + "」申诉已通过，相关内容/账号状态已恢复";
+        }
+        if ("ALREADY_RESTORED".equals(restoration)) {
+            return "你的「" + label + "」申诉已通过，状态此前已恢复";
+        }
+        if ("MANUAL_REQUIRED".equals(restoration)) {
+            return "你的「" + label + "」申诉已通过复核，原内容不做自动恢复，你可以重新发布";
+        }
+        return "你的「" + label + "」申诉已通过";
     }
 
     @Override

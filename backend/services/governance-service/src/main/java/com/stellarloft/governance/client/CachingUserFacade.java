@@ -2,6 +2,9 @@ package com.stellarloft.governance.client;
 
 import com.stellarloft.common.api.PageResult;
 import com.stellarloft.common.cache.UserSnapshotCache;
+import com.stellarloft.identity.api.BannedAccountSnapshot;
+import com.stellarloft.identity.api.BannedAccountVerifyRequest;
+import com.stellarloft.identity.api.UserPunishmentSnapshot;
 import com.stellarloft.identity.api.AdminReputationAdjustResponse;
 import com.stellarloft.identity.api.AdminUserItem;
 import com.stellarloft.identity.api.UserBrief;
@@ -130,5 +133,17 @@ public class CachingUserFacade implements UserFacade {
             cache.evict(targetId);
         }
         return response;
+    }
+
+    /** 申诉系统：无登录态封禁凭证核验——直连委托，不读写本缓存（凭证核验必须每次都是实时的） */
+    @Override
+    public BannedAccountSnapshot verifyBannedCredentials(BannedAccountVerifyRequest request) {
+        return delegate.verifyBannedCredentials(request);
+    }
+
+    /** 申诉系统：实时处罚态查询——直连委托，不读写本缓存（处罚状态必须每次都是实时的） */
+    @Override
+    public UserPunishmentSnapshot punishmentStatus(Long userId) {
+        return delegate.punishmentStatus(userId);
     }
 }

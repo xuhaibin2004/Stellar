@@ -5,6 +5,7 @@ import com.stellarloft.content.event.PostFavoritedEvent;
 import com.stellarloft.content.event.PostLikedEvent;
 import com.stellarloft.content.event.MentionEvent;
 import com.stellarloft.governance.event.AccountPunishedEvent;
+import com.stellarloft.governance.event.AppealResolvedEvent;
 import com.stellarloft.governance.event.ContentReviewedEvent;
 import com.stellarloft.governance.event.ContentModeratedEvent;
 import com.stellarloft.governance.event.ReportResolvedEvent;
@@ -122,6 +123,14 @@ public interface NotificationService {
 
     /** 有人在内容中提到了你；每个被提醒人一条，不去重 */
     NotificationResponse onMentioned(MentionEvent event, Long recipientId);
+
+    /**
+     * 申诉审理完成通知（申诉系统新增）：接收者 = 申诉人；审理人作为 actor（可能为 null）。
+     *
+     * <p>不去重：同一条申诉只会被审理一次（终态不可逆），天然至多一条；
+     * 幂等由消费端 InboxGuard 的 (consumer, event_id) 保证。
+     */
+    NotificationResponse onAppealResolved(AppealResolvedEvent event);
 
     /**
      * 摘要生成后写一条 DIGEST 通知：创建即已读，不参与未读角标，不推送 SSE。

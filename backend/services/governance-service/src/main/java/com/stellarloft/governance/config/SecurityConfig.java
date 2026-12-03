@@ -63,6 +63,12 @@ public class SecurityConfig {
                                 "/api/announcements/*/acknowledge").authenticated()
                         .requestMatchers(HttpMethod.GET, "/api/announcements", "/api/announcements/**").permitAll()
                         .requestMatchers("/api/admin/**").hasAnyRole("MODERATOR", "ADMIN")
+                        // 申诉：封禁申诉入口与进度查询必须匿名可达（被封禁用户拿不到 JWT）。
+                        // 顺序敏感：必须排在下面 /api/appeals/** 的 authenticated() 之前，
+                        // 否则会被后者先匹配成 401。
+                        .requestMatchers(HttpMethod.POST, "/api/appeals/ban",
+                                "/api/appeals/ban/status").permitAll()
+                        .requestMatchers("/api/appeals/**").authenticated()
                         .requestMatchers(HttpMethod.POST, "/api/reports").authenticated()
                         .requestMatchers(HttpMethod.GET, "/api/reports/mine").authenticated()
                         .requestMatchers("/favicon.ico", "/error").permitAll();

@@ -8,6 +8,7 @@ import com.stellarloft.moderation.api.ModerationTargetHandler;
 import com.stellarloft.moderation.api.ModerationTargetHandler.AdminTargetRef;
 import com.stellarloft.moderation.api.ModerationTargetHandler.ModerationQueuePage;
 import com.stellarloft.moderation.api.ModerationTargetHandler.TargetSnapshot;
+import com.stellarloft.moderation.api.ModerationTargetHandler.TargetOwnership;
 import com.stellarloft.moderation.api.TargetFlagRequest;
 import com.stellarloft.moderation.api.TargetRejectRequest;
 import io.swagger.v3.oas.annotations.Hidden;
@@ -53,6 +54,17 @@ public class InternalModerationTargetController {
     @GetMapping("/{targetType}/{targetId}/admin-ref")
     public ApiResponse<AdminTargetRef> adminRef(@PathVariable String targetType, @PathVariable Long targetId) {
         return ApiResponse.ok(dispatcher.of(targetType).adminRef(targetId));
+    }
+
+    @Operation(summary = "含软删行的目标归属",
+            description = "申诉取证专用：绕过 @TableLogic 读取已删除内容，只返回作者与是否已删除；物理不存在 404")
+    @GetMapping("/{targetType}/{targetId}/ownership")
+    public ApiResponse<TargetOwnership> ownership(@PathVariable String targetType, @PathVariable Long targetId) {
+        TargetOwnership ownership = dispatcher.of(targetType).ownership(targetId);
+        if (ownership == null) {
+            throw new BizException(ErrorCode.NOT_FOUND, "目标不存在");
+        }
+        return ApiResponse.ok(ownership);
     }
 
     @Operation(summary = "批量后台引用", description = "治理批量审核 / 批量处置的 O(1) 批量预检；已删除 / 不存在的目标不进结果 Map")
@@ -101,5 +113,12 @@ public class InternalModerationTargetController {
                                               @RequestBody TargetRejectRequest request) {
         return ApiResponse.ok(dispatcher.of(targetType).reject(targetId,
                 request == null ? null : request.note()));
+    }
+
+    @Operation(summary = "申诉通过后恢复发布", description = "仅允许 REJECTED -> PUBLISHED；已 PUBLISHED 幂等返回，其他状态 409")
+    @PostMapping("/{targetType}/{targetId}/appeal-approve")
+    public ApiResponse<AdminTargetRef> appealApprove(@PathVariable String targetType,
+                                                     @PathVariable Long targetId) {
+        return ApiResponse.ok(dispatcher.of(targetType).approveRejected(targetId));
     }
 }

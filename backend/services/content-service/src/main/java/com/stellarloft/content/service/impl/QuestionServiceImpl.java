@@ -709,6 +709,48 @@ public class QuestionServiceImpl implements QuestionService {
     }
 
     @Override
+    public com.stellarloft.content.vo.AppealRestoreOutcome approveRejectedFromAppeal(Long questionId) {
+        Question pre = requireQuestionRow(questionId);
+        record RestoreOutcome(Question question, com.stellarloft.content.vo.AppealRestoreOutcome outcome) {
+        }
+        RestoreOutcome result = transactionTemplate.execute(status -> {
+            Board board = boardService.requireByIdForUpdate(pre.getBoardId());
+            Question question = requireQuestionForUpdate(questionId);
+            // 幂等：已恢复发布直接返回 ALREADY_RESTORED，不报错、不重复计数
+            if (Question.STATUS_PUBLISHED.equals(question.getStatus())) {
+                return new RestoreOutcome(question, com.stellarloft.content.vo.AppealRestoreOutcome.ALREADY_RESTORED);
+            }
+            if (!Question.STATUS_REJECTED.equals(question.getStatus())) {
+                throw new BizException(ErrorCode.STATE_NOT_ALLOWED, "仅被驳回的问题可通过申诉恢复发布");
+            }
+            if (!board.getId().equals(question.getBoardId())) {
+                throw new BizException(ErrorCode.STATE_NOT_ALLOWED, "内容状态已变化，请重试");
+            }
+            board.requireActive();
+            userService.requireActiveUser(question.getAuthorId());
+            LocalDateTime reviewedAt = LocalDateTime.now();
+            questionMapper.update(null, new LambdaUpdateWrapper<Question>()
+                    .eq(Question::getId, questionId)
+                    .set(Question::getStatus, Question.STATUS_PUBLISHED)
+                    .set(Question::getReviewedAt, reviewedAt)
+                    .set(Question::getReviewNote, null));
+            // REJECTED 期间从未计过数：恢复发布时一次性 +1，口径与 approveReview 一致
+            eventPublisher.publishEvent(new UserInteractionSyncEvent(List.of(
+                    new UserInteractionSyncEvent.AdjustQuestionCount(question.getAuthorId(), 1))));
+            boardService.adjustQuestionCount(question.getBoardId(), 1);
+            adjustTagCounts(loadTags(questionId), 1);
+            log.info("申诉通过恢复发布: questionId={}, authorId={}", questionId, question.getAuthorId());
+            return new RestoreOutcome(question, com.stellarloft.content.vo.AppealRestoreOutcome.RESTORED);
+        });
+
+        if (result.outcome() == com.stellarloft.content.vo.AppealRestoreOutcome.RESTORED) {
+            mentionService.onQuestionPublished(questionId, result.question().getAuthorId(),
+                    result.question().getTitle(), result.question().getContentMd());
+        }
+        return result.outcome();
+    }
+
+    @Override
     @Transactional
     public int mergeTagRelations(Long sourceTagId, Long targetTagId) {
         // target 已关联的问题 ID 集合（去重判断用）

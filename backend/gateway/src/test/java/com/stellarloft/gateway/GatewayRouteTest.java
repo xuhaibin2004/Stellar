@@ -99,6 +99,20 @@ class GatewayRouteTest {
         assertThat(resolveFirstMatchingRouteId(ordered, "/api/admin/users/42")).isEqualTo("stellar-governance-route");
         assertThat(resolveFirstMatchingRouteId(ordered, "/api/admin/statistics/overview")).isEqualTo("stellar-governance-route");
         assertThat(resolveFirstMatchingRouteId(ordered, "/api/admin/posts/1/pin")).isEqualTo("stellar-governance-route");
+        // 申诉系统：用户入口与后台入口都归治理服务，且不能抢 content 的 /api/admin/content/**
+        assertThat(resolveFirstMatchingRouteId(ordered, "/api/appeals")).isEqualTo("stellar-governance-route");
+        assertThat(resolveFirstMatchingRouteId(ordered, "/api/appeals/ban")).isEqualTo("stellar-governance-route");
+        assertThat(resolveFirstMatchingRouteId(ordered, "/api/appeals/ban/status"))
+                .isEqualTo("stellar-governance-route");
+        assertThat(resolveFirstMatchingRouteId(ordered, "/api/appeals/mine")).isEqualTo("stellar-governance-route");
+        assertThat(resolveFirstMatchingRouteId(ordered, "/api/appeals/42/withdraw"))
+                .isEqualTo("stellar-governance-route");
+        assertThat(resolveFirstMatchingRouteId(ordered, "/api/admin/appeals"))
+                .isEqualTo("stellar-governance-route");
+        assertThat(resolveFirstMatchingRouteId(ordered, "/api/admin/appeals/counts"))
+                .isEqualTo("stellar-governance-route");
+        assertThat(resolveFirstMatchingRouteId(ordered, "/api/admin/appeals/42/resolve"))
+                .isEqualTo("stellar-governance-route");
 
         assertThat(resolveFirstMatchingRouteId(ordered, "/api/posts")).isEqualTo("stellar-content-route");
         assertThat(resolveFirstMatchingRouteId(ordered, "/api/posts/101/related")).isEqualTo("stellar-content-route");

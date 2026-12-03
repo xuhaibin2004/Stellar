@@ -19,4 +19,16 @@ public class GovernanceAccountClient {
             throw new BizException(ErrorCode.INTERNAL_ERROR, "公告数据清理失败");
         }
     }
+
+    /**
+     * 收敛该用户全部在途申诉（PENDING / PROCESSING → WITHDRAWN），历史终态行保留。
+     *
+     * <p>幂等：重复调用返回 0。返回条数仅用于日志，不参与业务判断。
+     */
+    public void purgeAppealData(Long userId) {
+        ApiResponse<Integer> response = api.purgeAppealData(userId);
+        if (response == null || response.code() != 0) {
+            throw new BizException(ErrorCode.INTERNAL_ERROR, "申诉数据清理失败");
+        }
+    }
 }
