@@ -1,0 +1,14 @@
+# 依赖与构建产物
+node_modules/
+dist/
+coverage/
+.vite/
+
+# 本地环境与工具链生成物（scripts/setup-esbuild.mjs 会重写 .env.local）
+.env.local
+.env.*.local
+*.tsbuildinfo
+
+# 日志与编辑器临时文件
+*.log
+.DS_Store

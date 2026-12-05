@@ -1,0 +1,188 @@
+@import 'tailwindcss';
+
+/*
+ * Tailwind v4 暗色模式：基于 .dark 类（由 themeStore 写到 <html>）。
+ */
+@custom-variant dark (&:where(.dark, .dark *));
+
+/*
+ * 品牌视觉体系 —— New Stellar（繁星阁）
+ * 明亮：冷白底 + 柔和灰边框 + 星辰蓝主色
+ * 暗色：深空灰底，保证代码块与 Markdown 正文对比度符合 WCAG AA
+ */
+@theme {
+  --color-brand-50: oklch(0.97 0.014 254);
+  --color-brand-100: oklch(0.93 0.032 254);
+  --color-brand-200: oklch(0.88 0.06 254);
+  --color-brand-300: oklch(0.8 0.1 254);
+  --color-brand-400: oklch(0.7 0.15 254);
+  --color-brand-500: oklch(0.62 0.19 254);
+  --color-brand-600: #2563eb;
+  --color-brand-700: #1d4ed8;
+  --color-brand-800: #1e40af;
+  --color-brand-900: #1e3a8a;
+
+  --color-surface-light: #ffffff;
+  --color-surface-dark: #0b1120;
+  --color-panel-dark: #111827;
+}
+
+:root {
+  color-scheme: light;
+}
+
+.dark {
+  color-scheme: dark;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  @apply bg-slate-50 text-slate-900 antialiased;
+  font-family:
+    -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB',
+    'Microsoft YaHei', 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+}
+
+.dark body {
+  @apply bg-[#0b1120] text-slate-100;
+}
+
+/* 统一焦点环，保障键盘可达性 */
+@layer base {
+  :focus-visible {
+    @apply outline-brand-600 outline-2 outline-offset-2;
+  }
+}
+
+/* Markdown 正文排版（不依赖 @tailwindcss/typography，手写可控） */
+.markdown-body {
+  @apply text-[15px] leading-7 text-slate-800;
+}
+
+.dark .markdown-body {
+  @apply text-slate-200;
+}
+
+.markdown-body > * + * {
+  @apply mt-4;
+}
+
+.markdown-body h1 {
+  @apply mt-8 mb-4 text-2xl font-bold tracking-tight text-slate-900;
+}
+
+.markdown-body h2 {
+  @apply mt-7 mb-3 border-b border-slate-200 pb-2 text-xl font-semibold text-slate-900;
+}
+
+.markdown-body h3 {
+  @apply mt-6 mb-2 text-lg font-semibold text-slate-900;
+}
+
+.dark .markdown-body h1,
+.dark .markdown-body h2,
+.dark .markdown-body h3 {
+  @apply text-slate-100;
+}
+
+.dark .markdown-body h2 {
+  @apply border-slate-700;
+}
+
+.markdown-body p {
+  @apply leading-7;
+}
+
+.markdown-body a {
+  @apply text-brand-600 underline underline-offset-2 hover:text-brand-700;
+}
+
+.dark .markdown-body a {
+  @apply text-brand-400 hover:text-brand-300;
+}
+
+.markdown-body ul {
+  @apply list-disc space-y-1 pl-6;
+}
+
+.markdown-body ol {
+  @apply list-decimal space-y-1 pl-6;
+}
+
+.markdown-body blockquote {
+  @apply border-l-4 border-slate-300 pl-4 text-slate-600 italic;
+}
+
+.dark .markdown-body blockquote {
+  @apply border-slate-600 text-slate-400;
+}
+
+.markdown-body code {
+  @apply rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[13px] text-slate-800;
+}
+
+.dark .markdown-body code {
+  @apply bg-slate-800 text-slate-200;
+}
+
+.markdown-body pre {
+  @apply overflow-x-auto rounded-lg bg-slate-900 p-4 text-[13px] leading-relaxed text-slate-100;
+}
+
+.markdown-body pre code {
+  @apply bg-transparent p-0 text-inherit;
+}
+
+.markdown-body img {
+  @apply max-w-full rounded-lg;
+}
+
+.markdown-body table {
+  @apply w-full border-collapse text-sm;
+}
+
+.markdown-body th,
+.markdown-body td {
+  @apply border border-slate-200 px-3 py-2 text-left;
+}
+
+.dark .markdown-body th,
+.dark .markdown-body td {
+  @apply border-slate-700;
+}
+
+.markdown-body th {
+  @apply bg-slate-100 font-semibold;
+}
+
+.dark .markdown-body th {
+  @apply bg-slate-800;
+}
+
+.markdown-body hr {
+  @apply my-6 border-slate-200;
+}
+
+.dark .markdown-body hr {
+  @apply border-slate-700;
+}
+
+/* 锚点定位高亮动画（#answer-:id 等深度链接） */
+@keyframes anchor-flash {
+  0% {
+    box-shadow: 0 0 0 3px rgb(37 99 235 / 0.55);
+  }
+  100% {
+    box-shadow: 0 0 0 3px rgb(37 99 235 / 0);
+  }
+}
+
+.anchor-highlight {
+  animation: anchor-flash 2.4s ease-out 1;
+  border-radius: 0.5rem;
+}

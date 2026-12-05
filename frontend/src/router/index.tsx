@@ -1,0 +1,283 @@
+import { createBrowserRouter, Navigate } from 'react-router-dom';
+import { lazy, Suspense, type ReactNode } from 'react';
+import { AppLayout } from '@/components/layout/AppLayout';
+import { AuthGuard, GuestGuard } from './guards';
+import { ComingSoonPlaceholder } from '@/components/common/ComingSoonPlaceholder';
+import { ListSkeleton } from '@/components/common/LoadingSkeleton';
+
+// 页面一律按路由懒加载：首屏只加载当前路由需要的 chunk，显著降低 LCP
+const HomePage = lazy(() =>
+  import('@/pages/home/HomePage').then((m) => ({ default: m.HomePage })),
+);
+const LoginPage = lazy(() =>
+  import('@/pages/auth/LoginPage').then((m) => ({ default: m.LoginPage })),
+);
+const RegisterPage = lazy(() =>
+  import('@/pages/auth/RegisterPage').then((m) => ({
+    default: m.RegisterPage,
+  })),
+);
+const ForgotPasswordPage = lazy(() =>
+  import('@/pages/auth/ForgotPasswordPage').then((m) => ({
+    default: m.ForgotPasswordPage,
+  })),
+);
+const ResetPasswordPage = lazy(() =>
+  import('@/pages/auth/ResetPasswordPage').then((m) => ({
+    default: m.ResetPasswordPage,
+  })),
+);
+const OAuthCallbackPage = lazy(() =>
+  import('@/pages/auth/OAuthCallbackPage').then((m) => ({
+    default: m.OAuthCallbackPage,
+  })),
+);
+const BoardDetailPage = lazy(() =>
+  import('@/pages/board/BoardDetailPage').then((m) => ({
+    default: m.BoardDetailPage,
+  })),
+);
+const TagListPage = lazy(() =>
+  import('@/pages/tag/TagListPage').then((m) => ({ default: m.TagListPage })),
+);
+const TagDetailPage = lazy(() =>
+  import('@/pages/tag/TagDetailPage').then((m) => ({
+    default: m.TagDetailPage,
+  })),
+);
+const SearchPage = lazy(() =>
+  import('@/pages/search/SearchPage').then((m) => ({ default: m.SearchPage })),
+);
+const PostDetailPage = lazy(() =>
+  import('@/pages/post/PostDetailPage').then((m) => ({
+    default: m.PostDetailPage,
+  })),
+);
+const PostEditorPage = lazy(() =>
+  import('@/pages/post/PostEditorPage').then((m) => ({
+    default: m.PostEditorPage,
+  })),
+);
+const QuestionListPage = lazy(() =>
+  import('@/pages/question/QuestionListPage').then((m) => ({
+    default: m.QuestionListPage,
+  })),
+);
+const QuestionDetailPage = lazy(() =>
+  import('@/pages/question/QuestionDetailPage').then((m) => ({
+    default: m.QuestionDetailPage,
+  })),
+);
+const QuestionEditorPage = lazy(() =>
+  import('@/pages/question/QuestionEditorPage').then((m) => ({
+    default: m.QuestionEditorPage,
+  })),
+);
+const AnnouncementListPage = lazy(() =>
+  import('@/pages/announcement/AnnouncementListPage').then((m) => ({
+    default: m.AnnouncementListPage,
+  })),
+);
+const AnnouncementDetailPage = lazy(() =>
+  import('@/pages/announcement/AnnouncementDetailPage').then((m) => ({
+    default: m.AnnouncementDetailPage,
+  })),
+);
+const UserProfilePage = lazy(() =>
+  import('@/pages/user/UserProfilePage').then((m) => ({
+    default: m.UserProfilePage,
+  })),
+);
+const ProfileSettingsPage = lazy(() =>
+  import('@/pages/user/ProfileSettingsPage').then((m) => ({
+    default: m.ProfileSettingsPage,
+  })),
+);
+const MyContentPage = lazy(() =>
+  import('@/pages/user/MyContentPage').then((m) => ({
+    default: m.MyContentPage,
+  })),
+);
+const NotFoundPage = lazy(() =>
+  import('@/pages/NotFoundPage').then((m) => ({ default: m.NotFoundPage })),
+);
+
+/** 懒加载兜底：路由切换时的骨架屏。 */
+function PageFallback() {
+  return (
+    <div className="py-4">
+      <ListSkeleton rows={4} />
+    </div>
+  );
+}
+
+/** 包一层 Suspense 的便捷包装。 */
+function lazyPage(node: ReactNode) {
+  return <Suspense fallback={<PageFallback />}>{node}</Suspense>;
+}
+
+/**
+ * 全站路由表。
+ *
+ * 后端写死的前端落地页路由必须 100% 对齐，禁止改路径：
+ * /oauth/github/callback、/reset-password、/account/confirm、/account/delete-confirm、
+ * /unsubscribe、/settings/account、/settings/email、/posts/:id、/questions/:id、
+ * /users/:id、/notifications、/appeals/mine
+ */
+export const router = createBrowserRouter([
+  {
+    element: <AppLayout />,
+    children: [
+      // ===== 公开页面 =====
+      { path: '/', element: lazyPage(<HomePage />) },
+      { path: '/boards/:slug', element: lazyPage(<BoardDetailPage />) },
+      { path: '/tags', element: lazyPage(<TagListPage />) },
+      { path: '/tags/:id', element: lazyPage(<TagDetailPage />) },
+      { path: '/search', element: lazyPage(<SearchPage />) },
+      { path: '/posts/:id', element: lazyPage(<PostDetailPage />) },
+      { path: '/questions', element: lazyPage(<QuestionListPage />) },
+      { path: '/questions/:id', element: lazyPage(<QuestionDetailPage />) },
+      { path: '/users/:id', element: lazyPage(<UserProfilePage />) },
+      { path: '/announcements', element: lazyPage(<AnnouncementListPage />) },
+      {
+        path: '/announcements/:id',
+        element: lazyPage(<AnnouncementDetailPage />),
+      },
+
+      // ===== 后端邮件链接落地页（游客可访问，不套 GuestGuard） =====
+      { path: '/reset-password', element: lazyPage(<ResetPasswordPage />) },
+
+      // ===== 游客专属 =====
+      {
+        element: <GuestGuard />,
+        children: [
+          { path: '/login', element: lazyPage(<LoginPage />) },
+          { path: '/register', element: lazyPage(<RegisterPage />) },
+          {
+            path: '/forgot-password',
+            element: lazyPage(<ForgotPasswordPage />),
+          },
+        ],
+      },
+
+      // ===== 需登录 =====
+      {
+        element: <AuthGuard />,
+        children: [
+          { path: '/posts/new', element: lazyPage(<PostEditorPage />) },
+          { path: '/posts/:id/edit', element: lazyPage(<PostEditorPage />) },
+          { path: '/questions/new', element: lazyPage(<QuestionEditorPage />) },
+          {
+            path: '/questions/:id/edit',
+            element: lazyPage(<QuestionEditorPage />),
+          },
+          {
+            path: '/settings/profile',
+            element: lazyPage(<ProfileSettingsPage />),
+          },
+          { path: '/me/content', element: lazyPage(<MyContentPage />) },
+        ],
+      },
+
+      // ===== Phase 2/3/4 占位落地页（路径写死，必须注册避免白屏） =====
+      {
+        path: '/oauth/github/callback',
+        element: lazyPage(<OAuthCallbackPage />),
+      },
+      {
+        path: '/notifications',
+        element: (
+          <ComingSoonPlaceholder
+            title="通知中心"
+            phase="Phase 2"
+            description="站内通知与 SSE 实时推送将在第二阶段开放。"
+          />
+        ),
+      },
+      {
+        path: '/messages',
+        element: (
+          <ComingSoonPlaceholder
+            title="私信"
+            phase="Phase 2"
+            description="1v1 私信会话将在第二阶段开放。"
+          />
+        ),
+      },
+      {
+        path: '/appeals/mine',
+        element: (
+          <ComingSoonPlaceholder
+            title="我的申诉"
+            phase="Phase 3"
+            description="内容举报与用户申诉将在第三阶段开放。"
+          />
+        ),
+      },
+      {
+        path: '/settings/account',
+        element: (
+          <ComingSoonPlaceholder
+            title="账号安全"
+            phase="Phase 3"
+            description="2FA 开关、多设备会话与登录历史将在第三阶段开放。"
+          />
+        ),
+      },
+      {
+        path: '/settings/email',
+        element: (
+          <ComingSoonPlaceholder
+            title="邮件偏好"
+            phase="Phase 3"
+            description="邮件通知偏好与退订设置将在第三阶段开放。"
+          />
+        ),
+      },
+      {
+        path: '/account/confirm',
+        element: (
+          <ComingSoonPlaceholder
+            title="邮箱确认"
+            phase="Phase 3"
+            description="邮箱验证与换绑确认将在第三阶段开放。"
+          />
+        ),
+      },
+      {
+        path: '/account/delete-confirm',
+        element: (
+          <ComingSoonPlaceholder
+            title="账号注销确认"
+            phase="Phase 3"
+            description="数据导出与冷静期注销将在第三阶段开放。"
+          />
+        ),
+      },
+      {
+        path: '/unsubscribe',
+        element: (
+          <ComingSoonPlaceholder
+            title="邮件退订"
+            phase="Phase 3"
+            description="邮件退订将在第三阶段开放。"
+          />
+        ),
+      },
+      {
+        path: '/admin',
+        element: (
+          <ComingSoonPlaceholder
+            title="运营后台"
+            phase="Phase 4"
+            description="治理与运营后台将在第四阶段开放。"
+          />
+        ),
+      },
+
+      // 兼容旧路径
+      { path: '/post/:id', element: <Navigate to="/posts/:id" replace /> },
+      { path: '*', element: lazyPage(<NotFoundPage />) },
+    ],
+  },
+]);
