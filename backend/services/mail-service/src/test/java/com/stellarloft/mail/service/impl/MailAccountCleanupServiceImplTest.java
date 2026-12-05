@@ -4,8 +4,9 @@ import com.stellarloft.mail.map.EmailOutboxMapper;
 import com.stellarloft.mail.map.EmailPreferenceMapper;
 import com.stellarloft.mail.map.EmailSuppressionMapper;
 import com.stellarloft.mail.map.EmailUnsubscribeTokenMapper;
-import com.stellarloft.mail.map.MailUserDirectoryMapper;
+import com.stellarloft.mail.client.IdentityMailUserClient;
 import com.stellarloft.mail.map.MailUserView;
+import com.stellarloft.mail.support.TestTransactionTemplate;
 import org.junit.jupiter.api.Test;
 
 import java.util.Optional;
@@ -22,9 +23,10 @@ class MailAccountCleanupServiceImplTest {
     private final EmailOutboxMapper outboxMapper = mock(EmailOutboxMapper.class);
     private final EmailUnsubscribeTokenMapper tokenMapper = mock(EmailUnsubscribeTokenMapper.class);
     private final EmailSuppressionMapper suppressionMapper = mock(EmailSuppressionMapper.class);
-    private final MailUserDirectoryMapper directoryMapper = mock(MailUserDirectoryMapper.class);
+    private final IdentityMailUserClient directoryMapper = mock(IdentityMailUserClient.class);
     private final MailAccountCleanupServiceImpl service = new MailAccountCleanupServiceImpl(
-            preferenceMapper, outboxMapper, tokenMapper, suppressionMapper, directoryMapper);
+            preferenceMapper, outboxMapper, tokenMapper, suppressionMapper, directoryMapper,
+            TestTransactionTemplate.create());
 
     @Test
     void deletesOutboxAndUserMailData() {

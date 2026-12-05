@@ -23,6 +23,7 @@ import com.stellarloft.identity.client.AccountMailClient;
 import com.stellarloft.identity.config.MailClientProperties;
 import com.stellarloft.identity.entity.User;
 import com.stellarloft.identity.map.UserMapper;
+import com.stellarloft.identity.outbox.UserProjectionOutbox;
 import com.stellarloft.identity.service.UserService;
 import com.stellarloft.identity.service.UserTokenService;
 import lombok.extern.slf4j.Slf4j;
@@ -75,6 +76,8 @@ public class AccountDeletionServiceImpl implements AccountDeletionService {
     private final AccountRemoteDataPurger remoteDataPurger;
     private final ContentPurgeAdjustmentApplier adjustmentApplier;
     private final TransactionTemplate transactionTemplate;
+    /** 冻结态必须同步到 content 投影，否则会出现 identity=DISABLED / content=ACTIVE 的窗口分裂 */
+    private final UserProjectionOutbox userProjectionOutbox;
 
     public AccountDeletionServiceImpl(
             UserService userService,
@@ -88,7 +91,8 @@ public class AccountDeletionServiceImpl implements AccountDeletionService {
             List<UserDeletionParticipant> participants,
             AccountRemoteDataPurger remoteDataPurger,
             ContentPurgeAdjustmentApplier adjustmentApplier,
-            PlatformTransactionManager transactionManager) {
+            PlatformTransactionManager transactionManager,
+            UserProjectionOutbox userProjectionOutbox) {
         this.userService = userService;
         this.userMapper = userMapper;
         this.tokenService = tokenService;
@@ -101,6 +105,7 @@ public class AccountDeletionServiceImpl implements AccountDeletionService {
         this.remoteDataPurger = remoteDataPurger;
         this.adjustmentApplier = adjustmentApplier;
         this.transactionTemplate = new TransactionTemplate(transactionManager);
+        this.userProjectionOutbox = userProjectionOutbox;
     }
 
     private static List<UserDeletionParticipant> sortAndValidate(List<UserDeletionParticipant> raw) {
@@ -278,6 +283,9 @@ public class AccountDeletionServiceImpl implements AccountDeletionService {
             if (updated) {
                 // 与状态变更同一事务：refresh 条件吊销 + 用户级 min_iat 使已签发的 access token 立即失效
                 userTokenService.revokeAllByUserId(user.getId());
+                // 冻结态必须立刻同步到 content 投影：远端清理可能中途失败并重试，
+                // 不同步会留下 identity=DISABLED 而 content=ACTIVE 的窗口分裂（P1-3）。
+                userProjectionOutbox.sync(userMapper.selectById(user.getId()));
             }
             return updated;
         });

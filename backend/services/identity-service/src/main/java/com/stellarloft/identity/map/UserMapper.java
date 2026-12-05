@@ -32,6 +32,19 @@ public interface UserMapper extends BaseMapper<User> {
     Long selectIdByPhoneForUpdate(@Param("phone") String phone);
 
     /**
+     * 数据库时钟（毫秒精度），投影事件版本号的统一基准。
+     *
+     * <p>多实例部署时各节点 JVM 时钟存在漂移：时钟慢的节点后更新却产出更小的
+     * {@code version}，被 content 侧 {@code updateIfNewer} 的 {@code version <}
+     * 条件丢弃，投影会永久停在旧状态（P1-3）。
+     *
+     * <p>刻意用 {@code CURRENT_TIMESTAMP(3)} 而不是 {@code UNIX_TIMESTAMP()}：
+     * 后者在 H2 {@code MODE=MySQL} 下只有秒级精度，会把毫秒冲突放大成整秒丢更新。
+     */
+    @Select("SELECT CURRENT_TIMESTAMP(3)")
+    LocalDateTime selectCurrentTimestamp();
+
+    /**
      * 兜底清扫：取一批已到期封禁用户 ID。
      *
      * <p>游标推进（{@code id > afterId} + {@code ORDER BY id}）而不是 OFFSET：清扫任务只处理
@@ -91,6 +104,15 @@ public interface UserMapper extends BaseMapper<User> {
     @Update("UPDATE t_user SET answer_count = GREATEST(answer_count + #{delta}, 0) WHERE id = #{userId}")
     int adjustAnswerCount(@Param("userId") Long userId, @Param("delta") int delta);
 
+    /**
+     * 原子调整「被采纳回答数」（内容域采纳链路：被采纳 +1 / 切换采纳或删除已采纳回答 -1）。
+     *
+     * <p>与 answer_count 同口径：{@code GREATEST(..., 0)} 保证并发取消 / 重复消息不会出现负数。
+     */
+    @Update("UPDATE t_user SET accepted_answer_count = GREATEST(accepted_answer_count + #{delta}, 0) "
+            + "WHERE id = #{userId}")
+    int adjustAcceptedAnswerCount(@Param("userId") Long userId, @Param("delta") int delta);
+
     /** 原子调整提问数（问答域：提问 +1 / 删除问题 -1，结果不为负） */
     @Update("UPDATE t_user SET question_count = GREATEST(question_count + #{delta}, 0) WHERE id = #{userId}")
     int adjustQuestionCount(@Param("userId") Long userId, @Param("delta") int delta);
@@ -128,7 +150,8 @@ public interface UserMapper extends BaseMapper<User> {
             + "username = CONCAT('deleted_', #{userId}), "
             + "banned_until = NULL, muted_until = NULL, punish_reason = NULL, "
             + "email_verified_at = NULL, role = 'USER', status = 'DISABLED', deletion_frozen_at = NULL, "
-            + "post_count = 0, answer_count = 0, question_count = 0, like_received_count = 0, "
+            + "post_count = 0, answer_count = 0, accepted_answer_count = 0, "
+            + "question_count = 0, like_received_count = 0, "
             + "follower_count = 0, following_count = 0, reputation = 0 "
             + "WHERE id = #{userId} AND deleted = 0")
     int anonymizeForDeletion(@Param("userId") Long userId);
@@ -178,4 +201,98 @@ public interface UserMapper extends BaseMapper<User> {
      */
     @Select("SELECT id FROM t_user WHERE role = 'ADMIN' AND status = 'ACTIVE' AND deleted = 0 FOR UPDATE")
     List<Long> selectActiveAdminIdsForUpdate();
+
+    // ===== 用户搜索（content-service 搜索迁入：用户数据的所有者负责查询） =====
+
+    /**
+     * 用户搜索计数：只统计存活且 ACTIVE 的用户；{@code excludeUserIds} 为双向拉黑过滤。
+     *
+     * <p>多词语义与内容域历史口径一致：每个 pattern 都必须命中 username 或 nickname（逐词 AND、词内 OR）。
+     */
+    @Select("""
+            <script>
+            SELECT COUNT(*)
+            FROM t_user
+            WHERE deleted = 0 AND status = 'ACTIVE'
+              AND
+              <foreach collection="patterns" item="pattern" separator=" AND ">
+                (username LIKE #{pattern} OR nickname LIKE #{pattern})
+              </foreach>
+            <if test="excludeUserIds != null and excludeUserIds.size() > 0">
+              AND id NOT IN
+              <foreach collection="excludeUserIds" item="excludeId" open="(" separator="," close=")">
+                #{excludeId}
+              </foreach>
+            </if>
+            </script>
+            """)
+    int countSearchUsers(@Param("patterns") List<String> patterns,
+                         @Param("excludeUserIds") List<Long> excludeUserIds);
+
+    /**
+     * 用户搜索分页：排序口径与内容域历史实现逐字一致
+     * （hot → reputation DESC；latest → created_at DESC；其余 → 精确匹配 / 前缀 / 声望）。
+     */
+    @Select("""
+            <script>
+            SELECT id, username, nickname, avatar_url, role, bio, created_at, reputation
+            FROM t_user
+            WHERE deleted = 0 AND status = 'ACTIVE'
+              AND
+              <foreach collection="patterns" item="pattern" separator=" AND ">
+                (username LIKE #{pattern} OR nickname LIKE #{pattern})
+              </foreach>
+            <if test="excludeUserIds != null and excludeUserIds.size() > 0">
+              AND id NOT IN
+              <foreach collection="excludeUserIds" item="excludeId" open="(" separator="," close=")">
+                #{excludeId}
+              </foreach>
+            </if>
+            <choose>
+              <when test="sort == 'hot'">ORDER BY reputation DESC, id DESC</when>
+              <when test="sort == 'latest'">ORDER BY created_at DESC, id DESC</when>
+              <otherwise>ORDER BY (username = #{q}) DESC, (username LIKE #{prefix}) DESC, reputation DESC, id DESC</otherwise>
+            </choose>
+            LIMIT #{offset}, #{limit}
+            </script>
+            """)
+    List<User> searchActiveUsers(@Param("q") String q,
+                                 @Param("prefix") String prefix,
+                                 @Param("patterns") List<String> patterns,
+                                 @Param("sort") String sort,
+                                 @Param("offset") int offset,
+                                 @Param("limit") int limit,
+                                 @Param("excludeUserIds") List<Long> excludeUserIds);
+
+    /** 搜索联想：精确用户名 → 前缀 → 声望，最多 10 条 */
+    @Select("""
+            <script>
+            SELECT id, username, nickname, avatar_url, role, bio, created_at, reputation
+            FROM t_user
+            WHERE deleted = 0 AND status = 'ACTIVE'
+              AND (username LIKE #{pattern} OR nickname LIKE #{pattern})
+            <if test="excludeUserIds != null and excludeUserIds.size() > 0">
+              AND id NOT IN
+              <foreach collection="excludeUserIds" item="excludeId" open="(" separator="," close=")">
+                #{excludeId}
+              </foreach>
+            </if>
+            ORDER BY (username = #{q}) DESC, (username LIKE #{prefix}) DESC, reputation DESC, id DESC
+            LIMIT #{limit}
+            </script>
+            """)
+    List<User> suggestActiveUsers(@Param("q") String q,
+                                  @Param("prefix") String prefix,
+                                  @Param("pattern") String pattern,
+                                  @Param("limit") int limit,
+                                  @Param("excludeUserIds") List<Long> excludeUserIds);
+
+    /** 全量投影回填游标：按 id 升序分页（只导出未注销用户，注销由事件覆盖） */
+    @Select("""
+            SELECT * FROM t_user
+            WHERE id > #{afterId} AND deleted = 0
+            ORDER BY id
+            LIMIT #{limit}
+            """)
+    List<User> selectProjectionPage(@Param("afterId") long afterId, @Param("limit") int limit);
 }

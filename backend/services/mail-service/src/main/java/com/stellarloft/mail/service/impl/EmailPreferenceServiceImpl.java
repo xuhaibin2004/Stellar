@@ -9,7 +9,7 @@ import com.stellarloft.mail.dto.UpdateEmailPreferenceRequest;
 import com.stellarloft.mail.entity.EmailPreference;
 import com.stellarloft.mail.map.EmailOutboxMapper;
 import com.stellarloft.mail.map.EmailPreferenceMapper;
-import com.stellarloft.mail.map.MailUserDirectoryMapper;
+import com.stellarloft.mail.client.IdentityMailUserClient;
 import com.stellarloft.mail.map.MailUserView;
 import com.stellarloft.mail.service.EmailPreferenceService;
 import com.stellarloft.mail.domain.service.MailCategory;
@@ -18,7 +18,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Clock;
 import java.time.LocalDateTime;
@@ -44,13 +44,14 @@ public class EmailPreferenceServiceImpl implements EmailPreferenceService {
 
     private final EmailPreferenceMapper preferenceMapper;
     private final EmailOutboxMapper outboxMapper;
-    private final MailUserDirectoryMapper userDirectoryMapper;
+    private final IdentityMailUserClient userDirectory;
     private final Clock clock;
+    private final TransactionTemplate transactionTemplate;
 
     @Override
     public EmailPreferenceResponse get(Long userId) {
         EmailPreference row = find(userId);
-        MailUserView user = userDirectoryMapper.findById(userId).orElse(null);
+        MailUserView user = userDirectory.findById(userId).orElse(null);
         String email = user == null ? null : user.getEmail();
         boolean emailAvailable = email != null && !email.isBlank();
         if (row == null) {
@@ -62,7 +63,6 @@ public class EmailPreferenceServiceImpl implements EmailPreferenceService {
     }
 
     @Override
-    @Transactional
     public EmailPreferenceResponse update(Long userId, UpdateEmailPreferenceRequest request) {
         if (request.quietStart() == null || request.quietEnd() == null) {
             throw new BizException(ErrorCode.VALIDATION_FAILED, "免打扰时间不能为空");
@@ -70,37 +70,39 @@ public class EmailPreferenceServiceImpl implements EmailPreferenceService {
         if (request.quietStart().equals(request.quietEnd())) {
             throw new BizException(ErrorCode.VALIDATION_FAILED, "免打扰开始与结束时间不能相同");
         }
-        boolean emailAvailable = userDirectoryMapper.findById(userId)
-                .map(MailUserView::getEmail)
-                .map(value -> value != null && !value.isBlank())
-                .orElse(false);
+        // 目录查询是跨服务 Feign：事务外查一次即可（原实现事务内查了两次）
+        String email = userDirectory.findById(userId).map(MailUserView::getEmail).orElse(null);
+        boolean emailAvailable = email != null && !email.isBlank();
         if (Boolean.TRUE.equals(request.enabled()) && !emailAvailable) {
             throw new BizException(ErrorCode.VALIDATION_FAILED, "请先填写邮箱后再开启邮件通知");
         }
-        EmailPreference existing = find(userId);
-        // 只有免打扰设置变化才释放延迟行：关闭 / 改窗口要立即生效；只改类别开关不扰动
-        boolean quietChanged = existing != null && (
-                !Objects.equals(existing.getQuietEnabled(), EmailPreferenceConverter.bit(request.quietEnabled()))
-                || !Objects.equals(existing.getQuietStart(), request.quietStart())
-                || !Objects.equals(existing.getQuietEnd(), request.quietEnd()));
-        if (existing == null) {
-            EmailPreference fresh = new EmailPreference();
-            fresh.setUserId(userId);
-            EmailPreferenceConverter.apply(fresh, request);
-            try {
-                preferenceMapper.insert(fresh);
-            } catch (DuplicateKeyException e) {
-                // 并发首次 PUT：另一个请求已插入，转为条件 UPDATE
+        transactionTemplate.executeWithoutResult(status -> {
+            EmailPreference existing = find(userId);
+            // 只有免打扰设置变化才释放延迟行：关闭 / 改窗口要立即生效；只改类别开关不扰动
+            boolean quietChanged = existing != null && (
+                    !Objects.equals(existing.getQuietEnabled(), EmailPreferenceConverter.bit(request.quietEnabled()))
+                    || !Objects.equals(existing.getQuietStart(), request.quietStart())
+                    || !Objects.equals(existing.getQuietEnd(), request.quietEnd()));
+            if (existing == null) {
+                EmailPreference fresh = new EmailPreference();
+                fresh.setUserId(userId);
+                EmailPreferenceConverter.apply(fresh, request);
+                try {
+                    preferenceMapper.insert(fresh);
+                } catch (DuplicateKeyException e) {
+                    // 并发首次 PUT：另一个请求已插入，转为条件 UPDATE
+                    applyUpdate(userId, request);
+                }
+            } else {
                 applyUpdate(userId, request);
             }
-        } else {
-            applyUpdate(userId, request);
-        }
-        if (quietChanged) {
-            outboxMapper.releaseDeferred(userId, LocalDateTime.now(clock));
-        }
+            if (quietChanged) {
+                outboxMapper.releaseDeferred(userId, LocalDateTime.now(clock));
+            }
+        });
         log.debug("邮件偏好已更新: userId={}", userId);
-        return get(userId);
+        return EmailPreferenceConverter.toVo(find(userId), email, emailAvailable,
+                outboxMapper.findLastSentAt(userId));
     }
 
     @Override

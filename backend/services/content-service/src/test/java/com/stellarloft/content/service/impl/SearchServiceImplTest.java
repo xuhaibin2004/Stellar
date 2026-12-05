@@ -12,7 +12,8 @@ import com.stellarloft.content.support.QuestionSearchRow;
 import com.stellarloft.content.support.SearchFilter;
 import com.stellarloft.content.support.SearchTagRow;
 import com.stellarloft.content.support.TagRow;
-import com.stellarloft.content.support.UserSearchRow;
+import com.stellarloft.identity.api.UserSearchItem;
+import com.stellarloft.identity.api.UserSearchPage;
 import com.stellarloft.content.vo.SearchHighlight;
 import com.stellarloft.content.vo.SearchItemResponse;
 import com.stellarloft.content.vo.SearchPageResponse;
@@ -40,6 +41,7 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -79,6 +81,11 @@ class SearchServiceImplTest {
         boardService = mock(BoardService.class);
         tagService = mock(TagService.class);
         service = new SearchServiceImpl(searchMapper, userFacade, boardService, tagService);
+        // 用户搜索已迁至 identity：搜索页签计数每次都会调用，默认返回空页，具体用例再覆盖
+        lenient().when(userFacade.searchUsers(anyList(), any(), any(), anyString(), anyInt(), anyInt(), anyList()))
+                .thenReturn(new UserSearchPage(List.of(), 0));
+        lenient().when(userFacade.suggestUsers(anyString(), anyString(), anyString(), anyInt(), anyList()))
+                .thenReturn(List.of());
     }
 
     // ===== 既有回归：清洗 / 回退 / 高亮 / 分页 / 拉黑下推（9.3 验收第 7 条：不传新参数行为不变） =====
@@ -168,12 +175,12 @@ class SearchServiceImplTest {
         when(searchMapper.countQuestions(anyString(), anyList(), eq(true), eq(List.of(20L, 21L)), any(), isNull()))
                 .thenReturn(0);
         when(searchMapper.countAnswers(anyString(), anyList(), eq(true), eq(List.of(20L, 21L)), any())).thenReturn(0);
-        when(searchMapper.countUsers(anyList(), eq(List.of(20L, 21L)))).thenReturn(0);
+        when(userFacade.searchUsers(anyList(), anyString(), anyString(), anyString(), eq(0), eq(1), eq(List.of(20L, 21L)))).thenReturn(new UserSearchPage(List.of(), 0));
 
         service.search("needle", "post", 1, 10, "relevance", 7L);
 
         verify(userFacade).listBlockedRelationIds(7L);
-        verify(searchMapper).countUsers(anyList(), eq(List.of(20L, 21L)));
+        verify(userFacade).searchUsers(anyList(), anyString(), anyString(), anyString(), eq(0), eq(1), eq(List.of(20L, 21L)));
     }
 
     @Test
@@ -195,7 +202,7 @@ class SearchServiceImplTest {
 
         service.suggest("java", 8, 7L);
 
-        verify(searchMapper).suggestUsers(anyString(), anyString(), anyString(), anyInt(), eq(List.of(20L)));
+        verify(userFacade).suggestUsers(anyString(), anyString(), anyString(), anyInt(), eq(List.of(20L)));
         verify(searchMapper).suggestPostTitles(anyString(), anyString(), anyString(), anyInt(), eq(List.of(20L)));
         verify(searchMapper).suggestQuestionTitles(anyString(), anyString(), anyString(), anyInt(), eq(List.of(20L)));
     }
@@ -266,7 +273,7 @@ class SearchServiceImplTest {
     @Test
     void blockedAuthorIdShortCircuitsContentQueriesButKeepsUserTagCounts() {
         when(userFacade.listBlockedRelationIds(7L)).thenReturn(List.of(20L, 21L));
-        when(searchMapper.countUsers(anyList(), eq(List.of(20L, 21L)))).thenReturn(4);
+        when(userFacade.searchUsers(anyList(), anyString(), anyString(), anyString(), eq(0), eq(1), eq(List.of(20L, 21L)))).thenReturn(new UserSearchPage(List.of(), 4));
         when(searchMapper.countTags(anyList())).thenReturn(5);
 
         SearchPageResponse response = service.search("x", "post", 1, 10, "relevance", 7L,
@@ -282,7 +289,7 @@ class SearchServiceImplTest {
         verify(searchMapper, never()).searchPosts(anyString(), anyList(), anyBoolean(), anyString(),
                 anyInt(), anyInt(), anyList(), any(), any());
         // user / tag 计数不受内容过滤影响，照常发出（Tab 角标仍有意义）
-        verify(searchMapper).countUsers(anyList(), eq(List.of(20L, 21L)));
+        verify(userFacade).searchUsers(anyList(), anyString(), anyString(), anyString(), eq(0), eq(1), eq(List.of(20L, 21L)));
         verify(searchMapper).countTags(anyList());
     }
 
@@ -412,7 +419,7 @@ class SearchServiceImplTest {
         when(searchMapper.countPosts(anyString(), anyList(), eq(true), anyList(), any(), isNull())).thenReturn(7);
         when(searchMapper.countQuestions(anyString(), anyList(), eq(true), anyList(), any(), isNull())).thenReturn(0);
         when(searchMapper.countAnswers(anyString(), anyList(), eq(true), anyList(), any())).thenReturn(0);
-        when(searchMapper.countUsers(anyList(), anyList())).thenReturn(9);
+        when(userFacade.searchUsers(anyList(), anyString(), anyString(), anyString(), eq(0), eq(5), anyList())).thenReturn(new UserSearchPage(List.of(), 9));
         when(searchMapper.countTags(anyList())).thenReturn(11);
         when(searchMapper.searchPosts(anyString(), anyList(), eq(true), anyString(), eq(0), anyInt(), anyList(), any(),
                 isNull())).thenReturn(List.of(row("overview post")));
@@ -430,7 +437,7 @@ class SearchServiceImplTest {
     @Test
     void overviewShortCircuitsContentGroupsForBlockedAuthor() {
         when(userFacade.listBlockedRelationIds(7L)).thenReturn(List.of(20L));
-        when(searchMapper.countUsers(anyList(), eq(List.of(20L)))).thenReturn(2);
+        when(userFacade.searchUsers(anyList(), anyString(), anyString(), anyString(), eq(0), eq(5), eq(List.of(20L)))).thenReturn(new UserSearchPage(List.of(), 2));
         when(searchMapper.countTags(anyList())).thenReturn(3);
 
         var response = service.overview("x", 5, 7L,
@@ -442,7 +449,7 @@ class SearchServiceImplTest {
         verify(searchMapper, never()).countPosts(anyString(), anyList(), anyBoolean(), anyList(), any(), any());
         verify(searchMapper, never()).countQuestions(anyString(), anyList(), anyBoolean(), anyList(), any(), any());
         verify(searchMapper, never()).countAnswers(anyString(), anyList(), anyBoolean(), anyList(), any());
-        verify(searchMapper).countUsers(anyList(), eq(List.of(20L)));
+        verify(userFacade).searchUsers(anyList(), anyString(), anyString(), anyString(), eq(0), eq(5), eq(List.of(20L)));
     }
 
     // ===== SQL 文本断言（9.2 策略 2；SearchMapper 签名变更时这里的参数表必须同步） =====
@@ -476,8 +483,6 @@ class SearchServiceImplTest {
                     .as(methodName).doesNotContain("MATCHEDTAGID", "TAG_HIT");
         }
         // user / tag 列表方法：不接收过滤对象（#{F. 前缀不得出现）；searchTags 无 blockedIds 参数
-        assertThat(sqlOf("searchUsers", String.class, String.class, List.class, String.class,
-                int.class, int.class, List.class)).doesNotContain("${", "#{F.", "IS_PINNED");
         String tagSearchSql = sqlOf("searchTags", String.class, String.class, List.class, String.class,
                 int.class, int.class);
         assertThat(tagSearchSql).doesNotContain("${", "#{F.", "IS_PINNED");
@@ -524,8 +529,6 @@ class SearchServiceImplTest {
                 .contains("QN.HOT_SCORE DESC").doesNotContain("LIKE_COUNT");
         assertThat(sqlOf("searchAnswers", ANSWER_SEARCH_SIGNATURE))
                 .contains("A.IS_ACCEPTED DESC", "A.UPVOTE_COUNT DESC");
-        assertThat(sqlOf("searchUsers", String.class, String.class, List.class, String.class,
-                int.class, int.class, List.class)).contains("REPUTATION DESC, ID DESC");
         assertThat(sqlOf("searchTags", String.class, String.class, List.class, String.class,
                 int.class, int.class)).contains("(T.POST_COUNT + T.QUESTION_COUNT) DESC, T.ID DESC");
     }
@@ -553,7 +556,7 @@ class SearchServiceImplTest {
             assertThat(sql.substring(0, open).trim()).as(methodName).endsWith("AND");
             // 四道可见性门都在这对括号之前
             assertThat(sql.substring(0, open)).as(methodName).contains("DELETED = 0", "STATUS = 'PUBLISHED'",
-                    "NOT EXISTS (SELECT 1 FROM T_USER AU");
+                    "NOT EXISTS (SELECT 1 FROM T_CONTENT_USER_PROJECTION AU");
         }
     }
 
@@ -809,12 +812,10 @@ class SearchServiceImplTest {
         assertThat(answer.tags()).isEmpty();
         assertThat(answer.matchedByTag()).isFalse();
 
-        when(searchMapper.countUsers(anyList(), anyList())).thenReturn(1);
-        UserSearchRow userRow = new UserSearchRow();
-        userRow.setId(9L);
-        userRow.setUsername("alice");
-        when(searchMapper.searchUsers(anyString(), anyString(), anyList(), anyString(), eq(0), eq(10), anyList()))
-                .thenReturn(List.of(userRow));
+        when(userFacade.searchUsers(anyList(), isNull(), isNull(), anyString(), eq(0), eq(1), anyList())).thenReturn(new UserSearchPage(List.of(), 1));
+        UserSearchItem userRow = new UserSearchItem(9L, "alice", null, null, "USER", null, null);
+        when(userFacade.searchUsers(anyList(), anyString(), anyString(), anyString(), eq(0), eq(10), anyList()))
+                .thenReturn(new UserSearchPage(List.of(userRow), 1));
 
         SearchItemResponse user = service.search("C++", "user", 1, 10, "relevance").page().list().get(0);
         assertThat(user.tags()).isEmpty();
@@ -832,7 +833,7 @@ class SearchServiceImplTest {
         when(searchMapper.countPosts(anyString(), anyList(), eq(false), anyList(), any(), eq(200L))).thenReturn(1);
         when(searchMapper.countQuestions(anyString(), anyList(), anyBoolean(), anyList(), any(), any())).thenReturn(0);
         when(searchMapper.countAnswers(anyString(), anyList(), anyBoolean(), anyList(), any())).thenReturn(0);
-        when(searchMapper.countUsers(anyList(), anyList())).thenReturn(0);
+        when(userFacade.searchUsers(anyList(), isNull(), isNull(), anyString(), eq(0), eq(1), anyList())).thenReturn(new UserSearchPage(List.of(), 0));
         when(searchMapper.countTags(anyList())).thenReturn(0);
         when(searchMapper.searchPosts(anyString(), anyList(), eq(false), anyString(), eq(0), anyInt(), anyList(), any(),
                 eq(200L))).thenReturn(List.of(row(10L, "cpp post")));

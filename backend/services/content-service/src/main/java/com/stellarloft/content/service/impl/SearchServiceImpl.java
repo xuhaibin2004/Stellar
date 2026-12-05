@@ -22,8 +22,6 @@ import com.stellarloft.content.support.SearchFilter;
 import com.stellarloft.content.support.SearchTagRow;
 import com.stellarloft.content.support.TagRow;
 import com.stellarloft.content.support.TitleSuggestRow;
-import com.stellarloft.content.support.UserSearchRow;
-import com.stellarloft.content.support.UserSuggestRow;
 import com.stellarloft.content.service.BoardService;
 import com.stellarloft.content.service.SearchService;
 import com.stellarloft.content.service.TagService;
@@ -32,10 +30,11 @@ import com.stellarloft.content.domain.service.SearchSnippet;
 import com.stellarloft.content.domain.service.SearchSort;
 import com.stellarloft.content.domain.service.SearchType;
 import com.stellarloft.identity.api.UserBrief;
+import com.stellarloft.identity.api.UserSearchItem;
+import com.stellarloft.identity.api.UserSearchPage;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
 import java.util.ArrayList;
@@ -77,8 +76,15 @@ public class SearchServiceImpl implements SearchService {
     private final BoardService boardService;
     private final TagService tagService;
 
+    /**
+     * 搜索概览。
+     *
+     * <p><b>刻意不加 {@code @Transactional}</b>：用户搜索已迁至 identity（跨服务 Feign），
+     * 在事务内发 RPC 会让数据库连接在整个远程往返期间持锁，identity 抖动时直接占满连接池。
+     * 搜索是纯读路径，逐条自动提交的读一致性足够；代价是 counts 与列表可能来自不同时刻，
+     * 这在搜索场景可接受（架构红线 #3：无长事务持锁 RPC）。
+     */
     @Override
-    @Transactional(readOnly = true)
     public SearchOverviewResponse overview(String query, int limit, Long viewerId, SearchFilter rawFilter) {
         String normalized = requireQuery(query);
         List<String> terms = SearchQueryNormalizer.terms(normalized);
@@ -92,12 +98,24 @@ public class SearchServiceImpl implements SearchService {
         // 标签命中只解析一次，post / question 两个分组共用（同一查询词最多命中 1 个标签）
         Long matchedTagId = matchedTagId(terms);
 
+        // USER 的计数与列表共用同一次 RPC：用户数据在 identity 侧，
+        // 分两次调用会让一次 overview 打两个 searchUsers（P1-1）。
+        String joined = SearchQueryNormalizer.joined(terms);
+        UserSearchPage userPage = userFacade.searchUsers(patterns, joined,
+                SearchQueryNormalizer.prefixPattern(joined), SearchSort.RELEVANCE.wire(),
+                0, effectiveLimit, blockedIds);
+
         Map<SearchType, TypeQuery> plan = new EnumMap<>(SearchType.class);
         Map<String, Integer> counts = new LinkedHashMap<>();
         for (SearchType type : SearchType.values()) {
-            TypeQuery typeQuery = authorBlocked && type.isContent()
-                    ? EMPTY_QUERY
-                    : countType(type, terms, booleanQuery, patterns, blockedIds, filter, matchedTagId);
+            TypeQuery typeQuery;
+            if (type == SearchType.USER) {
+                typeQuery = new TypeQuery(false, (int) Math.min(userPage.total(), Integer.MAX_VALUE));
+            } else {
+                typeQuery = authorBlocked && type.isContent()
+                        ? EMPTY_QUERY
+                        : countType(type, terms, booleanQuery, patterns, blockedIds, filter, matchedTagId);
+            }
             plan.put(type, typeQuery);
             counts.put(type.wire(), typeQuery.total());
         }
@@ -105,18 +123,23 @@ public class SearchServiceImpl implements SearchService {
         List<SearchGroupResponse> groups = new ArrayList<>(SearchType.values().length);
         for (SearchType type : SearchType.values()) {
             TypeQuery typeQuery = plan.get(type);
-            List<SearchItemResponse> items = typeQuery.total() == 0
-                    ? List.of()
-                    : items(type, terms, booleanQuery, patterns, typeQuery.fulltext(),
-                    SearchSort.RELEVANCE.wire(), 0, effectiveLimit, blockedIds, filter, matchedTagId);
+            List<SearchItemResponse> items;
+            if (typeQuery.total() == 0) {
+                items = List.of();
+            } else if (type == SearchType.USER) {
+                items = userPage.items().stream().map(this::toUserItem).toList();
+            } else {
+                items = items(type, terms, booleanQuery, patterns, typeQuery.fulltext(),
+                        SearchSort.RELEVANCE.wire(), 0, effectiveLimit, blockedIds, filter, matchedTagId);
+            }
             groups.add(new SearchGroupResponse(type.wire(), typeQuery.total(), items));
         }
         log.debug("搜索完成: mode=overview, types={}, limit={}", groups.size(), effectiveLimit);
         return new SearchOverviewResponse(normalized, counts, groups, echoOf(filter));
     }
 
+    /** 分类型搜索。事务口径同 {@link #overview}：纯读 + 跨服务 RPC，不进事务。 */
     @Override
-    @Transactional(readOnly = true)
     public SearchPageResponse search(String query, String type, int page, int pageSize, String sort,
                                      Long viewerId, SearchFilter rawFilter) {
         String normalized = requireQuery(query);
@@ -130,23 +153,38 @@ public class SearchServiceImpl implements SearchService {
         boolean authorBlocked = isAuthorBlocked(filter, blockedIds);
         // 即使请求的是 user / tag 页签也照常解析：counts 里 post / question 的角标必须与切页签后一致
         Long matchedTagId = matchedTagId(terms);
+        String joined = SearchQueryNormalizer.joined(terms);
+        long offsetLong = (long) (page - 1) * pageSize;
+
+        // 请求的页签就是 USER 时，当前页 RPC 已经带回 total，不必再为角标单独打一次（P1-1）
+        UserSearchPage userPage = searchType == SearchType.USER
+                ? userFacade.searchUsers(patterns, joined, SearchQueryNormalizer.prefixPattern(joined),
+                searchSort.wire(), offsetLong > Integer.MAX_VALUE ? Integer.MAX_VALUE : (int) offsetLong,
+                pageSize, blockedIds)
+                : null;
 
         Map<SearchType, TypeQuery> plan = new EnumMap<>(SearchType.class);
         Map<String, Integer> counts = new LinkedHashMap<>();
         for (SearchType each : SearchType.values()) {
-            // 指定作者与查看者互黑：内容类型计数直接 0 不查库，防止通过搜索探测对方作品（与列表口径一致）
-            TypeQuery typeQuery = authorBlocked && each.isContent()
-                    ? EMPTY_QUERY
-                    : countType(each, terms, booleanQuery, patterns, blockedIds, filter, matchedTagId);
+            TypeQuery typeQuery;
+            if (each == SearchType.USER && userPage != null) {
+                typeQuery = new TypeQuery(false, (int) Math.min(userPage.total(), Integer.MAX_VALUE));
+            } else {
+                // 指定作者与查看者互黑：内容类型计数直接 0 不查库，防止通过搜索探测对方作品（与列表口径一致）
+                typeQuery = authorBlocked && each.isContent()
+                        ? EMPTY_QUERY
+                        : countType(each, terms, booleanQuery, patterns, blockedIds, filter, matchedTagId);
+            }
             plan.put(each, typeQuery);
             counts.put(each.wire(), typeQuery.total());
         }
 
         TypeQuery current = plan.get(searchType);
-        long offsetLong = (long) (page - 1) * pageSize;
         List<SearchItemResponse> list;
         if (current.total() == 0 || offsetLong >= current.total() || offsetLong > Integer.MAX_VALUE) {
             list = List.of();
+        } else if (userPage != null) {
+            list = userPage.items().stream().map(this::toUserItem).toList();
         } else {
             list = items(searchType, terms, booleanQuery, patterns, current.fulltext(), searchSort.wire(),
                     (int) offsetLong, pageSize, blockedIds, filter, matchedTagId);
@@ -156,8 +194,8 @@ public class SearchServiceImpl implements SearchService {
                 new PageResult<>(list, current.total(), page, pageSize), echoOf(filter), searchSort.wire());
     }
 
+    /** 搜索联想。事务口径同 {@link #overview}：纯读 + 跨服务 RPC，不进事务。 */
     @Override
-    @Transactional(readOnly = true)
     public List<SearchSuggestionResponse> suggest(String query, int limit, Long viewerId) {
         String normalized = requireQuery(query);
         List<String> terms = SearchQueryNormalizer.terms(normalized);
@@ -173,12 +211,12 @@ public class SearchServiceImpl implements SearchService {
             all.add(new SearchSuggestionResponse(SearchType.TAG.wire(), row.getId(), row.getName(),
                     tagSubtitle(row), highlights(row.getName(), terms)));
         }
-        for (UserSuggestRow row : searchMapper.suggestUsers(q, prefix, pattern,
+        for (UserSearchItem row : userFacade.suggestUsers(q, prefix, pattern,
                 Math.min(SUGGEST_USERS, effectiveLimit), blockedIds)) {
-            String text = row.getNickname() == null || row.getNickname().isBlank()
-                    ? row.getUsername() : row.getNickname();
-            all.add(new SearchSuggestionResponse(SearchType.USER.wire(), row.getId(), text,
-                    "@" + row.getUsername(), highlights(text, terms)));
+            String text = row.nickname() == null || row.nickname().isBlank()
+                    ? row.username() : row.nickname();
+            all.add(new SearchSuggestionResponse(SearchType.USER.wire(), row.id(), text,
+                    "@" + row.username(), highlights(text, terms)));
         }
         for (TitleSuggestRow row : searchMapper.suggestPostTitles(q, prefix, pattern,
                 Math.min(SUGGEST_TITLES, effectiveLimit), blockedIds)) {
@@ -288,7 +326,13 @@ public class SearchServiceImpl implements SearchService {
                                 Long matchedTagId) {
         if (type == SearchType.USER) {
             // user / tag 不受内容过滤影响（resolver 不把 f 传给这两类查询）
-            return new TypeQuery(false, searchMapper.countUsers(patterns, blockedIds));
+            // 用户数据归 identity：计数与列表都走内部接口，content 库不再有 t_user。
+            // q / prefix 必须与列表查询一致，否则 identity 侧排序口径与角标会分叉。
+            String joined = SearchQueryNormalizer.joined(terms);
+            long total = userFacade.searchUsers(patterns, joined,
+                    SearchQueryNormalizer.prefixPattern(joined), SearchSort.RELEVANCE.wire(),
+                    0, 1, blockedIds).total();
+            return new TypeQuery(false, (int) Math.min(total, Integer.MAX_VALUE));
         }
         if (type == SearchType.TAG) {
             return new TypeQuery(false, searchMapper.countTags(patterns));
@@ -346,10 +390,11 @@ public class SearchServiceImpl implements SearchService {
             case ANSWER -> searchMapper.searchAnswers(booleanQuery, patterns, fulltext, sort, offset, limit,
                             blockedIds, filter)
                     .stream().map(row -> toAnswerItem(row, terms)).toList();
-            case USER -> searchMapper.searchUsers(SearchQueryNormalizer.joined(terms),
+            case USER -> userFacade.searchUsers(patterns,
+                            SearchQueryNormalizer.joined(terms),
                             SearchQueryNormalizer.prefixPattern(SearchQueryNormalizer.joined(terms)),
-                            patterns, sort, offset, limit, blockedIds)
-                    .stream().map(this::toUserItem).toList();
+                            sort, offset, limit, blockedIds)
+                    .items().stream().map(this::toUserItem).toList();
             case TAG -> searchMapper.searchTags(SearchQueryNormalizer.joined(terms),
                             SearchQueryNormalizer.prefixPattern(SearchQueryNormalizer.joined(terms)),
                             patterns, sort, offset, limit)
@@ -448,13 +493,13 @@ public class SearchServiceImpl implements SearchService {
                 null, List.of(), false, row.getQuestionId(), null, null, null, null, row.getCreatedAt());
     }
 
-    private SearchItemResponse toUserItem(UserSearchRow row) {
+    private SearchItemResponse toUserItem(UserSearchItem row) {
         return new SearchItemResponse(
-                SearchType.USER.wire(), row.getId(), row.getNickname(), null,
+                SearchType.USER.wire(), row.id(), row.nickname(), null,
                 List.of(), List.of(),
-                new UserBrief(row.getId(), row.getUsername(), row.getNickname(),
-                        row.getAvatarUrl(), row.getRole()),
-                null, List.of(), false, null, null, null, null, row.getBio(), row.getCreatedAt());
+                new UserBrief(row.id(), row.username(), row.nickname(),
+                        row.avatarUrl(), row.role()),
+                null, List.of(), false, null, null, null, null, row.bio(), row.createdAt());
     }
 
     private SearchItemResponse toTagItem(TagRow row, List<String> terms) {

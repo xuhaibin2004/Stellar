@@ -7,7 +7,7 @@ import com.stellarloft.mail.dto.DigestMailTrigger;
 import com.stellarloft.mail.dto.MailTrigger;
 import com.stellarloft.mail.entity.EmailOutbox;
 import com.stellarloft.mail.map.EmailOutboxMapper;
-import com.stellarloft.mail.map.MailUserDirectoryMapper;
+import com.stellarloft.mail.client.IdentityMailUserClient;
 import com.stellarloft.mail.map.MailUserView;
 import com.stellarloft.mail.service.EmailNotificationService;
 import com.stellarloft.mail.service.EmailPreferenceService;
@@ -21,7 +21,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Clock;
 import java.time.LocalDateTime;
@@ -54,14 +54,14 @@ public class EmailNotificationServiceImpl implements EmailNotificationService {
     private final EmailPreferenceService preferenceService;
     private final EmailUnsubscribeService unsubscribeService;
     private final EmailOutboxMapper outboxMapper;
-    private final MailUserDirectoryMapper userDirectoryMapper;
+    private final IdentityMailUserClient userDirectory;
     private final MailProperties properties;
     private final EmailSuppressionService suppressionService;
     private final MailRateLimiter mailRateLimiter;
     private final Clock clock;
+    private final TransactionTemplate transactionTemplate;
 
     @Override
-    @Transactional
     public void enqueue(MailTrigger trigger) {
         if (trigger == null || trigger.recipientId() == null || trigger.notificationId() == null
                 || trigger.category() == null) {
@@ -70,7 +70,8 @@ public class EmailNotificationServiceImpl implements EmailNotificationService {
         if (!preferenceService.isEnabled(trigger.recipientId(), trigger.category())) {
             return;
         }
-        MailUserView user = userDirectoryMapper.findById(trigger.recipientId()).orElse(null);
+        // 目录查询是跨服务 Feign：必须在事务外，否则连接在整个远程往返期间被占住
+        MailUserView user = userDirectory.findById(trigger.recipientId()).orElse(null);
         if (user == null || user.getEmail() == null || user.getEmail().isBlank()) {
             return;
         }
@@ -93,28 +94,31 @@ public class EmailNotificationServiceImpl implements EmailNotificationService {
                 : preferenceService.quietEndFor(trigger.recipientId(), now).orElse(null);
 
         String link = properties.getBaseUrl() + normalizePath(trigger.linkPath());
-        String token = trigger.category().isUnsubscribable()
-                ? unsubscribeService.issue(trigger.recipientId(), trigger.category()).getToken()
-                : null;
-        String unsubscribeUrl = token == null
-                ? null
-                : properties.getBaseUrl() + "/unsubscribe?token=" + token;
-        // RFC 8058 一键退订端点与退订页共用同一个 token（不要 issue 两次）；SECURITY/TEST 为 null
-        String oneClickUrl = token == null
-                ? null
-                : properties.getApiBaseUrl() + "/api/emails/one-click-unsubscribe?token=" + token;
-        MailTemplates.RenderedMail rendered = MailTemplates.notification(
-                trigger.category(), user.displayNickname(), trigger.content(), link, unsubscribeUrl,
-                properties.getBaseUrl() + "/settings/email");
 
         try {
-            EmailOutbox row = build(trigger.recipientId(), user.getEmail(), trigger.category(),
-                    rendered, unsubscribeUrl, oneClickUrl, "N:" + trigger.notificationId(), trigger.notificationId(),
-                    now, quietEnd);
-            outboxMapper.insert(row);
-            log.info("邮件入队: outboxId={}, userId={}, category={}, notificationId={}, deferredUntil={}",
-                    row.getId(), trigger.recipientId(), trigger.category(), trigger.notificationId(),
-                    quietEnd);
+            // 事务只覆盖「退订 token 签发 + outbox 单行插入」，两者必须原子
+            transactionTemplate.executeWithoutResult(status -> {
+                String token = trigger.category().isUnsubscribable()
+                        ? unsubscribeService.issue(trigger.recipientId(), trigger.category()).getToken()
+                        : null;
+                String unsubscribeUrl = token == null
+                        ? null
+                        : properties.getBaseUrl() + "/unsubscribe?token=" + token;
+                // RFC 8058 一键退订端点与退订页共用同一个 token（不要 issue 两次）；SECURITY/TEST 为 null
+                String oneClickUrl = token == null
+                        ? null
+                        : properties.getApiBaseUrl() + "/api/emails/one-click-unsubscribe?token=" + token;
+                MailTemplates.RenderedMail rendered = MailTemplates.notification(
+                        trigger.category(), user.displayNickname(), trigger.content(), link, unsubscribeUrl,
+                        properties.getBaseUrl() + "/settings/email");
+                EmailOutbox row = build(trigger.recipientId(), user.getEmail(), trigger.category(),
+                        rendered, unsubscribeUrl, oneClickUrl, "N:" + trigger.notificationId(),
+                        trigger.notificationId(), now, quietEnd);
+                outboxMapper.insert(row);
+                log.info("邮件入队: outboxId={}, userId={}, category={}, notificationId={}, deferredUntil={}",
+                        row.getId(), trigger.recipientId(), trigger.category(), trigger.notificationId(),
+                        quietEnd);
+            });
         } catch (DuplicateKeyException e) {
             // 同一 notificationId 重复入队：uk_dedupe 挡住，静默吞掉，不发第二封
             log.debug("邮件重复入队，已忽略: notificationId={}", trigger.notificationId());
@@ -122,7 +126,6 @@ public class EmailNotificationServiceImpl implements EmailNotificationService {
     }
 
     @Override
-    @Transactional
     public void enqueueDigest(DigestMailTrigger trigger) {
         if (trigger == null || trigger.recipientId() == null || trigger.digestId() == null) {
             return;
@@ -130,7 +133,8 @@ public class EmailNotificationServiceImpl implements EmailNotificationService {
         if (!preferenceService.isEnabled(trigger.recipientId(), MailCategory.DIGEST)) {
             return;
         }
-        MailUserView user = userDirectoryMapper.findById(trigger.recipientId()).orElse(null);
+        // 目录查询是跨服务 Feign：必须在事务外
+        MailUserView user = userDirectory.findById(trigger.recipientId()).orElse(null);
         if (user == null || user.getEmail() == null || user.getEmail().isBlank()) {
             return;
         }
@@ -149,22 +153,24 @@ public class EmailNotificationServiceImpl implements EmailNotificationService {
         LocalDateTime quietEnd = preferenceService.quietEndFor(trigger.recipientId(), now).orElse(null);
 
         String link = properties.getBaseUrl() + "/notifications/digests/" + trigger.digestId();
-        String token = unsubscribeService.issue(trigger.recipientId(), MailCategory.DIGEST).getToken();
-        String unsubscribeUrl = properties.getBaseUrl() + "/unsubscribe?token=" + token;
-        String oneClickUrl = properties.getApiBaseUrl() + "/api/emails/one-click-unsubscribe?token=" + token;
-        MailTemplates.RenderedMail rendered = MailTemplates.digest(
-                user.displayNickname(), trigger.frequencyLabel(), trigger.periodStart(), trigger.periodEnd(),
-                trigger.notificationCount(), trigger.actorCount(), trigger.groupCount(),
-                trigger.groups(), link, unsubscribeUrl, properties.getBaseUrl() + "/settings/email",
-                properties.getBaseUrl());
 
         try {
-            EmailOutbox row = build(trigger.recipientId(), user.getEmail(), MailCategory.DIGEST,
-                    rendered, unsubscribeUrl, oneClickUrl, "D:" + trigger.digestId(), trigger.notificationId(),
-                    now, quietEnd);
-            outboxMapper.insert(row);
-            log.info("摘要邮件入队: outboxId={}, userId={}, digestId={}, deferredUntil={}",
-                    row.getId(), trigger.recipientId(), trigger.digestId(), quietEnd);
+            transactionTemplate.executeWithoutResult(status -> {
+                String token = unsubscribeService.issue(trigger.recipientId(), MailCategory.DIGEST).getToken();
+                String unsubscribeUrl = properties.getBaseUrl() + "/unsubscribe?token=" + token;
+                String oneClickUrl = properties.getApiBaseUrl() + "/api/emails/one-click-unsubscribe?token=" + token;
+                MailTemplates.RenderedMail rendered = MailTemplates.digest(
+                        user.displayNickname(), trigger.frequencyLabel(), trigger.periodStart(),
+                        trigger.periodEnd(), trigger.notificationCount(), trigger.actorCount(),
+                        trigger.groupCount(), trigger.groups(), link, unsubscribeUrl,
+                        properties.getBaseUrl() + "/settings/email", properties.getBaseUrl());
+                EmailOutbox row = build(trigger.recipientId(), user.getEmail(), MailCategory.DIGEST,
+                        rendered, unsubscribeUrl, oneClickUrl, "D:" + trigger.digestId(),
+                        trigger.notificationId(), now, quietEnd);
+                outboxMapper.insert(row);
+                log.info("摘要邮件入队: outboxId={}, userId={}, digestId={}, deferredUntil={}",
+                        row.getId(), trigger.recipientId(), trigger.digestId(), quietEnd);
+            });
         } catch (DuplicateKeyException e) {
             // 同一 digestId 重复入队：uk_dedupe 挡住，静默吞掉，不发第二封
             log.debug("摘要邮件重复入队，已忽略: digestId={}", trigger.digestId());
@@ -172,9 +178,9 @@ public class EmailNotificationServiceImpl implements EmailNotificationService {
     }
 
     @Override
-    @Transactional
     public void enqueueTest(Long userId) {
-        MailUserView user = userDirectoryMapper.findById(userId).orElse(null);
+        // 目录查询是跨服务 Feign：必须在事务外
+        MailUserView user = userDirectory.findById(userId).orElse(null);
         if (user == null || user.getEmail() == null || user.getEmail().isBlank()) {
             throw new BizException(ErrorCode.VALIDATION_FAILED, "请先填写邮箱");
         }
@@ -189,10 +195,12 @@ public class EmailNotificationServiceImpl implements EmailNotificationService {
         MailTemplates.RenderedMail rendered = MailTemplates.test(user.displayNickname(),
                 properties.getBaseUrl() + "/settings/email");
         // 测试邮件是用户显式动作，不受免打扰约束
-        EmailOutbox row = build(userId, user.getEmail(), MailCategory.TEST, rendered, null,
-                null, "T:" + userId + ":" + UUID.randomUUID(), null, now, null);
-        outboxMapper.insert(row);
-        log.info("测试邮件入队: outboxId={}, userId={}", row.getId(), userId);
+        transactionTemplate.executeWithoutResult(status -> {
+            EmailOutbox row = build(userId, user.getEmail(), MailCategory.TEST, rendered, null,
+                    null, "T:" + userId + ":" + UUID.randomUUID(), null, now, null);
+            outboxMapper.insert(row);
+            log.info("测试邮件入队: outboxId={}, userId={}", row.getId(), userId);
+        });
     }
 
     // ===== 内部 =====

@@ -56,6 +56,8 @@ class AccountDeletionServiceImplTest {
     private final ContentPurgeAdjustmentApplier adjustmentApplier = mock(ContentPurgeAdjustmentApplier.class);
     private final PlatformTransactionManager transactionManager = mock(PlatformTransactionManager.class);
     private final UserDeletionParticipant participant = mock(UserDeletionParticipant.class);
+    private final com.stellarloft.identity.outbox.UserProjectionOutbox userProjectionOutbox =
+            mock(com.stellarloft.identity.outbox.UserProjectionOutbox.class);
 
     @Test
     void freezeRevokesTokensThenRemotePurgeThenTokenConsumeAndLocalParticipants() {
@@ -330,12 +332,13 @@ class AccountDeletionServiceImplTest {
         when(transactionManager.getTransaction(any())).thenReturn(mock(TransactionStatus.class));
         return new AccountDeletionServiceImpl(userService, userMapper, tokenService, userTokenService,
                 mailClient, new MailClientProperties(), passwordEncoder, twoFactorService,
-                List.of(participant), remoteDataPurger, adjustmentApplier, transactionManager);
+                List.of(participant), remoteDataPurger, adjustmentApplier, transactionManager,
+                userProjectionOutbox);
     }
 
     private static ContentPurgeResult purgeResult() {
         return new ContentPurgeResult(0, 0, 0, 0,
-                List.of(), List.of(), List.of(), List.of(), List.of());
+                List.of(), List.of(), List.of(), List.of(), List.of(), List.of());
     }
 
     private static AccountToken token() {

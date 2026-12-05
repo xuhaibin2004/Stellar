@@ -7,14 +7,14 @@ import com.stellarloft.mail.domain.service.MailStatus;
 import com.stellarloft.mail.domain.service.MailTemplates;
 import com.stellarloft.mail.entity.EmailOutbox;
 import com.stellarloft.mail.map.EmailOutboxMapper;
-import com.stellarloft.mail.map.MailUserDirectoryMapper;
+import com.stellarloft.mail.client.IdentityMailUserClient;
 import com.stellarloft.mail.map.MailUserView;
 import com.stellarloft.mail.service.AccountMailService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.StringUtils;
 
 import java.time.Clock;
@@ -25,6 +25,11 @@ import java.util.function.Function;
 /**
  * 事务性账号邮件实现：只入队 outbox（transactional=1），不查偏好、不限流、不退订。
  * 日志只记 outboxId / userId / templateCode，不打印收件邮箱、主题、正文、链接。
+ *
+ * <p><b>事务边界刻意收窄</b>：目录查询是跨服务 Feign 调用（identity），必须在事务外执行；
+ * 事务只包住 {@code t_email_outbox} 的单行插入。原实现把 {@code @Transactional} 加在
+ * 整个 public 方法上，identity 抖动时数据库连接会在整个远程往返期间被占住，
+ * 6 条连接池很快被打满（架构红线 #3：无长事务持锁 RPC）。
  */
 @Slf4j
 @Service
@@ -32,12 +37,12 @@ import java.util.function.Function;
 public class AccountMailServiceImpl implements AccountMailService {
 
     private final EmailOutboxMapper outboxMapper;
-    private final MailUserDirectoryMapper userDirectoryMapper;
+    private final IdentityMailUserClient userDirectory;
     private final MailProperties properties;
     private final Clock clock;
+    private final TransactionTemplate transactionTemplate;
 
     @Override
-    @Transactional
     public MailEnqueueResult sendRegistrationCode(String toEmail, String code, LocalDateTime expiresAt,
                                                   String dedupeKey) {
         if (!StringUtils.hasText(toEmail)) {
@@ -49,7 +54,6 @@ public class AccountMailServiceImpl implements AccountMailService {
     }
 
     @Override
-    @Transactional
     public MailEnqueueResult sendEmailVerification(Long userId, String toEmail, Long tokenId,
                                                    String link, LocalDateTime expiresAt, String dedupeKey) {
         return insert(userId, toEmail, "VERIFY_EMAIL", accountKey(dedupeKey, tokenId),
@@ -57,7 +61,6 @@ public class AccountMailServiceImpl implements AccountMailService {
     }
 
     @Override
-    @Transactional
     public MailEnqueueResult sendEmailChangeConfirmation(Long userId, String newEmail, Long tokenId,
                                                          String link, LocalDateTime expiresAt, String dedupeKey) {
         return insert(userId, newEmail, "CHANGE_EMAIL", accountKey(dedupeKey, tokenId),
@@ -65,7 +68,6 @@ public class AccountMailServiceImpl implements AccountMailService {
     }
 
     @Override
-    @Transactional
     public MailEnqueueResult sendEmailChangedNotice(Long userId, String oldEmail, String newEmail,
                                                     LocalDateTime changedAt, String dedupeKey) {
         if (!StringUtils.hasText(oldEmail)) {
@@ -78,7 +80,6 @@ public class AccountMailServiceImpl implements AccountMailService {
     }
 
     @Override
-    @Transactional
     public MailEnqueueResult sendPasswordReset(Long userId, String toEmail, Long tokenId,
                                                String link, LocalDateTime expiresAt, String dedupeKey) {
         return insert(userId, toEmail, "RESET_PASSWORD", accountKey(dedupeKey, tokenId),
@@ -86,7 +87,6 @@ public class AccountMailServiceImpl implements AccountMailService {
     }
 
     @Override
-    @Transactional
     public MailEnqueueResult sendPasswordChangedNotice(Long userId, String toEmail, LocalDateTime changedAt,
                                                        String dedupeKey) {
         return insert(userId, toEmail, "PASSWORD_CHANGED", dedupe(dedupeKey),
@@ -94,7 +94,6 @@ public class AccountMailServiceImpl implements AccountMailService {
     }
 
     @Override
-    @Transactional
     public MailEnqueueResult sendTwoFactorEnabledNotice(Long userId, String toEmail, LocalDateTime enabledAt,
                                                         String dedupeKey) {
         return insert(userId, toEmail, "TWO_FACTOR_ENABLED", dedupe(dedupeKey),
@@ -102,7 +101,6 @@ public class AccountMailServiceImpl implements AccountMailService {
     }
 
     @Override
-    @Transactional
     public MailEnqueueResult sendTwoFactorDisabledNotice(Long userId, String toEmail, LocalDateTime disabledAt,
                                                          String dedupeKey) {
         return insert(userId, toEmail, "TWO_FACTOR_DISABLED", dedupe(dedupeKey),
@@ -110,7 +108,6 @@ public class AccountMailServiceImpl implements AccountMailService {
     }
 
     @Override
-    @Transactional
     public MailEnqueueResult sendRecoveryCodesRegeneratedNotice(Long userId, String toEmail,
                                                                 LocalDateTime regeneratedAt, String dedupeKey) {
         return insert(userId, toEmail, "RECOVERY_CODES_REGENERATED", dedupe(dedupeKey),
@@ -118,7 +115,6 @@ public class AccountMailServiceImpl implements AccountMailService {
     }
 
     @Override
-    @Transactional
     public MailEnqueueResult sendAccountDeletionConfirm(Long userId, String toEmail, Long tokenId,
                                                         String link, LocalDateTime expiresAt, String dedupeKey) {
         return insert(userId, toEmail, "DELETE_ACCOUNT", accountKey(dedupeKey, tokenId),
@@ -126,7 +122,6 @@ public class AccountMailServiceImpl implements AccountMailService {
     }
 
     @Override
-    @Transactional
     public MailEnqueueResult sendTwoFactorResetByAdminNotice(Long userId, String toEmail, LocalDateTime resetAt,
                                                              String dedupeKey) {
         return insert(userId, toEmail, "TWO_FACTOR_RESET_BY_ADMIN", dedupe(dedupeKey),
@@ -134,7 +129,6 @@ public class AccountMailServiceImpl implements AccountMailService {
     }
 
     @Override
-    @Transactional
     public MailEnqueueResult sendTwoFactorRequiredByAdminNotice(Long userId, String toEmail,
                                                                 LocalDateTime requiredAt, String dedupeKey) {
         return insert(userId, toEmail, "TWO_FACTOR_REQUIRED_BY_ADMIN", dedupe(dedupeKey),
@@ -142,7 +136,6 @@ public class AccountMailServiceImpl implements AccountMailService {
     }
 
     @Override
-    @Transactional
     public MailEnqueueResult sendForceLogoutByAdminNotice(Long userId, String toEmail, LocalDateTime revokedAt,
                                                           String dedupeKey) {
         return insert(userId, toEmail, "FORCE_LOGOUT_BY_ADMIN", dedupe(dedupeKey),
@@ -150,7 +143,6 @@ public class AccountMailServiceImpl implements AccountMailService {
     }
 
     @Override
-    @Transactional
     public MailEnqueueResult sendAccountUnbannedNotice(Long userId, String toEmail, LocalDateTime unbannedAt,
                                                        String dedupeKey) {
         return insert(userId, toEmail, "ACCOUNT_UNBANNED", dedupe(dedupeKey),
@@ -158,7 +150,6 @@ public class AccountMailServiceImpl implements AccountMailService {
     }
 
     @Override
-    @Transactional
     public MailEnqueueResult sendAppealResolvedNotice(Long userId, String toEmail, boolean approved,
                                                       String appealLabel, String handleNote,
                                                       LocalDateTime resolvedAt, String dedupeKey) {
@@ -168,12 +159,15 @@ public class AccountMailServiceImpl implements AccountMailService {
     }
 
     /**
-     * 先查目录再判空邮箱：调用方未显式传 toEmail（如 I2 封禁申诉通知固定传 null）时，
-     * 以 {@code t_user.email} 做兜底，只有目录里也确实没邮箱才真正 SKIPPED(EMPTY_EMAIL)。
+     * 先查目录（<b>事务外</b>，Feign 调用）再判空邮箱：调用方未显式传 toEmail
+     * （如 I2 封禁申诉通知固定传 null）时，以 {@code t_user.email} 做兜底，
+     * 只有目录里也确实没邮箱才真正 SKIPPED(EMPTY_EMAIL)。
+     *
+     * <p>写 outbox 才进事务，且只包住单行插入。
      */
     private MailEnqueueResult insert(Long userId, String toEmail, String templateCode, String dedupeKey,
                                      Function<String, MailTemplates.RenderedMail> renderer) {
-        MailUserView user = userDirectoryMapper.findById(userId).orElse(null);
+        MailUserView user = userDirectory.findById(userId).orElse(null);
         if (user == null) {
             return MailEnqueueResult.skipped("USER_NOT_FOUND");
         }
@@ -200,10 +194,12 @@ public class AccountMailServiceImpl implements AccountMailService {
         row.setDedupeKey(dedupeKey);
         row.setNotificationId(null);
         try {
-            outboxMapper.insert(row);
-            log.info("账号邮件入队: outboxId={}, userId={}, templateCode={}",
-                    row.getId(), userId, templateCode);
-            return MailEnqueueResult.queued(row.getId());
+            return transactionTemplate.execute(status -> {
+                outboxMapper.insert(row);
+                log.info("账号邮件入队: outboxId={}, userId={}, templateCode={}",
+                        row.getId(), userId, templateCode);
+                return MailEnqueueResult.queued(row.getId());
+            });
         } catch (DuplicateKeyException e) {
             Long existingId = outboxMapper.findIdByDedupeKey(dedupeKey);
             if (existingId != null) {
@@ -239,9 +235,11 @@ public class AccountMailServiceImpl implements AccountMailService {
         row.setDedupeKey(dedupeKey);
         row.setNotificationId(null);
         try {
-            outboxMapper.insert(row);
-            log.info("注册验证码邮件入队: outboxId={}, templateCode={}", row.getId(), templateCode);
-            return MailEnqueueResult.queued(row.getId());
+            return transactionTemplate.execute(status -> {
+                outboxMapper.insert(row);
+                log.info("注册验证码邮件入队: outboxId={}, templateCode={}", row.getId(), templateCode);
+                return MailEnqueueResult.queued(row.getId());
+            });
         } catch (DuplicateKeyException e) {
             Long existingId = outboxMapper.findIdByDedupeKey(dedupeKey);
             if (existingId != null) {

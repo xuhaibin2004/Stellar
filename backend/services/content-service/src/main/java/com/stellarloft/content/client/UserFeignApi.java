@@ -5,6 +5,11 @@ import com.stellarloft.identity.api.AuthorSnapshot;
 import com.stellarloft.identity.api.BlockPair;
 import com.stellarloft.identity.api.ReputationLevel;
 import com.stellarloft.identity.api.UserBrief;
+import com.stellarloft.identity.api.UserProfileSyncedEvent;
+import com.stellarloft.identity.api.UserSearchItem;
+import com.stellarloft.identity.api.UserSearchPage;
+import com.stellarloft.identity.api.UserSearchQuery;
+import com.stellarloft.identity.api.UserSuggestQuery;
 import org.springframework.cloud.openfeign.FeignClient;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -57,6 +62,24 @@ public interface UserFeignApi {
     @GetMapping("/{userId}/block-relations")
     ApiResponse<List<Long>> listBlockedRelationIds(@PathVariable("userId") Long userId);
 
+    /**
+     * 用户搜索：POST JSON Body。
+     *
+     * <p>不能退回 GET Query —— {@code excludeUserIds} 最多上千个雪花 ID（~35KB），
+     * 会撞 Tomcat 默认 8KB 请求头限制；{@code patterns} 走 {@code List<String>} 时
+     * 还会被 Spring MVC 按逗号拆分，静默改写 LIKE 语义。
+     */
+    @PostMapping("/search")
+    ApiResponse<UserSearchPage> searchUsers(@RequestBody UserSearchQuery query);
+
+    /** 搜索联想：同 {@link #searchUsers}，POST JSON 规避 Query 超限与逗号拆词 */
+    @PostMapping("/suggest")
+    ApiResponse<List<UserSearchItem>> suggestUsers(@RequestBody UserSuggestQuery query);
+
+    @GetMapping("/projection-page")
+    ApiResponse<List<UserProfileSyncedEvent>> projectionPage(@RequestParam("afterId") long afterId,
+                                                             @RequestParam("limit") int limit);
+
     @PostMapping("/{userId}/counters/posts")
     ApiResponse<Void> adjustPostCount(@PathVariable("userId") Long userId, @RequestParam("delta") int delta);
 
@@ -65,6 +88,10 @@ public interface UserFeignApi {
 
     @PostMapping("/{userId}/counters/answers")
     ApiResponse<Void> adjustAnswerCount(@PathVariable("userId") Long userId, @RequestParam("delta") int delta);
+
+    @PostMapping("/{userId}/counters/accepted-answers")
+    ApiResponse<Void> adjustAcceptedAnswerCount(@PathVariable("userId") Long userId,
+                                                @RequestParam("delta") int delta);
 
     @PostMapping("/{userId}/counters/questions")
     ApiResponse<Void> adjustQuestionCount(@PathVariable("userId") Long userId, @RequestParam("delta") int delta);

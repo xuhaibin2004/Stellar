@@ -5,6 +5,12 @@ import com.stellarloft.common.api.BizException;
 import com.stellarloft.common.api.ErrorCode;
 import com.stellarloft.common.api.PageResult;
 import com.stellarloft.common.outbox.InboxGuard;
+import com.stellarloft.identity.api.MailUserProfile;
+import com.stellarloft.identity.api.UserProfileSyncedEvent;
+import com.stellarloft.identity.api.UserSearchItem;
+import com.stellarloft.identity.api.UserSearchPage;
+import com.stellarloft.identity.api.UserSearchQuery;
+import com.stellarloft.identity.api.UserSuggestQuery;
 import com.stellarloft.identity.api.BannedAccountSnapshot;
 import com.stellarloft.identity.api.BannedAccountVerifyRequest;
 import com.stellarloft.identity.api.UserPunishmentSnapshot;
@@ -165,6 +171,41 @@ public class InternalUserController {
         return ApiResponse.ok(userService.findActiveUserIdsByUsernames(usernames));
     }
 
+    @Operation(summary = "邮件域用户目录（mail-service 专用：替代其直查 t_user）",
+            description = "返回 username / email / nickname；已注销或不存在统一 404 / 20004，"
+                    + "由调用方转为 Optional.empty()（SKIPPED USER_NOT_FOUND）。不过滤 status："
+                    + "封禁用户仍需接收账号安全邮件。")
+    @GetMapping("/{userId}/mail-profile")
+    public ApiResponse<MailUserProfile> mailProfile(@PathVariable Long userId) {
+        return ApiResponse.ok(userService.mailProfile(userId));
+    }
+
+    @Operation(summary = "用户搜索（content 搜索迁入：用户数据所有权归属 identity）",
+            description = "只返回存活且 ACTIVE 的用户；excludeUserIds 为双向拉黑过滤；"
+                    + "patterns 为已归一化的 LIKE 模式（逐词 AND、词内 username/nickname OR）。"
+                    + "请求体走 POST JSON：excludeUserIds 可达上千个雪花 ID，GET Query 会撞 8KB 请求头上限，"
+                    + "且 List 参数会被逗号拆分改写 LIKE 语义。")
+    @PostMapping("/search")
+    public ApiResponse<UserSearchPage> searchUsers(@RequestBody UserSearchQuery query) {
+        return ApiResponse.ok(userService.searchUsers(query.patterns(), query.q(), query.prefix(),
+                query.sort(), query.offset(), query.limit(), query.excludeUserIds()));
+    }
+
+    @Operation(summary = "用户搜索联想（POST JSON：同 /search，规避 Query 超限与逗号拆词）")
+    @PostMapping("/suggest")
+    public ApiResponse<List<UserSearchItem>> suggestUsers(@RequestBody UserSuggestQuery query) {
+        return ApiResponse.ok(userService.suggestUsers(query.q(), query.prefix(), query.pattern(),
+                query.limit(), query.excludeUserIds()));
+    }
+
+    @Operation(summary = "用户投影回填游标（运维：按 id 升序导出，content 初始化投影表）")
+    @GetMapping("/projection-page")
+    public ApiResponse<List<UserProfileSyncedEvent>> projectionPage(
+            @RequestParam(defaultValue = "0") long afterId,
+            @RequestParam(defaultValue = "500") int limit) {
+        return ApiResponse.ok(userService.projectionPage(afterId, limit));
+    }
+
     @Operation(summary = "调整发帖数")
     @PostMapping("/{userId}/counters/posts")
     public ApiResponse<Void> adjustPostCount(@PathVariable Long userId, @RequestParam int delta,
@@ -189,8 +230,15 @@ public class InternalUserController {
         return ApiResponse.ok();
     }
 
-    @Operation(summary = "调整提问数")
-    @PostMapping("/{userId}/counters/questions")
+    @Operation(summary = "调整被采纳回答数（采纳榜解耦：内容域采纳/取消采纳/删除已采纳回答时同步）")
+    @PostMapping("/{userId}/counters/accepted-answers")
+    public ApiResponse<Void> adjustAcceptedAnswerCount(@PathVariable Long userId, @RequestParam int delta,
+                                                       @RequestHeader(value = "X-Event-Id", required = false) String eventId) {
+        inboxGuard.execute("identity", eventId, () -> userService.adjustAcceptedAnswerCount(userId, delta));
+        return ApiResponse.ok();
+    }
+
+    @Operation(summary = "调整提问数")    @PostMapping("/{userId}/counters/questions")
     public ApiResponse<Void> adjustQuestionCount(@PathVariable Long userId, @RequestParam int delta,
                                                  @RequestHeader(value = "X-Event-Id", required = false) String eventId) {
         inboxGuard.execute("identity", eventId, () -> userService.adjustQuestionCount(userId, delta));

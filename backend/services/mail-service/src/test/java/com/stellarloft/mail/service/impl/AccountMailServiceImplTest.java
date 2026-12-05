@@ -4,8 +4,9 @@ import com.stellarloft.mail.api.MailEnqueueResult;
 import com.stellarloft.mail.config.MailProperties;
 import com.stellarloft.mail.entity.EmailOutbox;
 import com.stellarloft.mail.map.EmailOutboxMapper;
-import com.stellarloft.mail.map.MailUserDirectoryMapper;
+import com.stellarloft.mail.client.IdentityMailUserClient;
 import com.stellarloft.mail.map.MailUserView;
+import com.stellarloft.mail.support.TestTransactionTemplate;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -30,11 +31,12 @@ class AccountMailServiceImplTest {
 
     private static final LocalDateTime NOW = LocalDateTime.of(2026, 11, 26, 12, 34, 56);
     private final EmailOutboxMapper outboxMapper = mock(EmailOutboxMapper.class);
-    private final MailUserDirectoryMapper directoryMapper = mock(MailUserDirectoryMapper.class);
+    private final IdentityMailUserClient directoryMapper = mock(IdentityMailUserClient.class);
     private final MailProperties properties = new MailProperties();
     private final Clock clock = Clock.fixed(Instant.parse("2026-11-26T04:34:56Z"), ZoneId.of("Asia/Shanghai"));
     private final AccountMailServiceImpl service =
-            new AccountMailServiceImpl(outboxMapper, directoryMapper, properties, clock);
+            new AccountMailServiceImpl(outboxMapper, directoryMapper, properties, clock,
+                    TestTransactionTemplate.create());
 
     @BeforeEach
     void setUp() {

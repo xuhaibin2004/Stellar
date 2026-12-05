@@ -2,6 +2,12 @@ package com.stellarloft.identity.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.stellarloft.identity.api.UserPunishmentSnapshot;
+import com.stellarloft.identity.api.MailUserProfile;
+import com.stellarloft.identity.api.UserProfileSyncedEvent;
+import com.stellarloft.identity.api.UserSearchItem;
+import com.stellarloft.identity.api.UserSearchPage;
+import com.stellarloft.identity.event.UserProjectionChangedEvent;
+import com.stellarloft.identity.outbox.ProjectionVersionGenerator;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.stellarloft.common.api.BizException;
@@ -69,6 +75,13 @@ public class UserServiceImpl implements UserService {
 
     /** 每人技术栈标签上限 */
     public static final int MAX_TECH_TAGS = 8;
+
+    /** 内部搜索单页上限（防止调用方传超大 limit 拖垮库） */
+    static final int MAX_SEARCH_PAGE_SIZE = 100;
+    /** 内部搜索拉黑过滤 ID 上限（与 BlockService 的关系列表上限同量级） */
+    static final int MAX_SEARCH_EXCLUDES = 1000;
+    /** 投影回填单批上限 */
+    static final int MAX_PROJECTION_PAGE_SIZE = 500;
 
     /** 限期封禁天数上限（null 表示永久） */
     public static final int MAX_BAN_DAYS = 3650;
@@ -141,6 +154,8 @@ public class UserServiceImpl implements UserService {
     public User createUser(User user) {
         userMapper.insert(user);
         userSnapshotCache.evictUsernameIndexAfterCommit();
+        // 投影同步：新用户必须出现在 content 的可见性判断里，否则其内容会被当成「作者不存在」
+        publishProjection(user);
         return user;
     }
 
@@ -221,6 +236,8 @@ public class UserServiceImpl implements UserService {
         user.setNickname(nickname);
         user.setBio(bio);
         userMapper.updateById(user);
+        // 昵称进入 content 的列表 / 搜索投影
+        publishProjection(user);
 
         // 全量覆盖标签：先删后插（同一事务，失败即回滚）
         userTechTagMapper.delete(new LambdaQueryWrapper<UserTechTag>().eq(UserTechTag::getUserId, userId));
@@ -254,11 +271,15 @@ public class UserServiceImpl implements UserService {
     }
 
     @Override
+    @Transactional
     public void updateAvatarUrl(Long userId, String avatarUrl) {
         userMapper.update(null, new LambdaUpdateWrapper<User>()
                 .eq(User::getId, userId)
                 .set(User::getAvatarUrl, avatarUrl));
         userSnapshotCache.evictAfterCommit(userId);
+        // 头像进入 content 的作者卡片投影；update 未回填实体，重读一次（主键查，成本可控）。
+        // 必须与上面的库更新同事务：否则库更新先提交、Outbox 写入失败，头像投影永久停在旧值（P1-3）。
+        publishProjection(userMapper.selectById(userId));
     }
 
     @Override
@@ -377,8 +398,59 @@ public class UserServiceImpl implements UserService {
      * 不存在的 id 不出现在结果 Map 中；不校验 status，与 {@link #roleOf(Long)} 口径一致。
      */
     @Override
-    public Map<Long, String> rolesOf(Collection<Long> userIds) {
-        if (userIds == null || userIds.isEmpty()) {
+    public UserSearchPage searchUsers(List<String> patterns, String q, String prefix, String sort,
+                                      int offset, int limit, List<Long> excludeUserIds) {
+        if (patterns == null || patterns.isEmpty()) {
+            return new UserSearchPage(List.of(), 0);
+        }
+        List<Long> excludes = normalizeExcludeIds(excludeUserIds);
+        int safeLimit = Math.max(1, Math.min(limit, MAX_SEARCH_PAGE_SIZE));
+        int safeOffset = Math.max(0, offset);
+        String normalizedSort = sort == null ? "" : sort;
+        List<User> rows = userMapper.searchActiveUsers(q, prefix, patterns, normalizedSort,
+                safeOffset, safeLimit, excludes);
+        long total = userMapper.countSearchUsers(patterns, excludes);
+        return new UserSearchPage(rows.stream().map(UserServiceImpl::toSearchItem).toList(), total);
+    }
+
+    @Override
+    public List<UserSearchItem> suggestUsers(String q, String prefix, String pattern, int limit,
+                                             List<Long> excludeUserIds) {
+        if (!StringUtils.hasText(pattern)) {
+            return List.of();
+        }
+        int safeLimit = Math.max(1, Math.min(limit, MAX_SEARCH_PAGE_SIZE));
+        return userMapper.suggestActiveUsers(q, prefix, pattern, safeLimit,
+                        normalizeExcludeIds(excludeUserIds)).stream()
+                .map(UserServiceImpl::toSearchItem)
+                .toList();
+    }
+
+    @Override
+    public List<UserProfileSyncedEvent> projectionPage(long afterId, int limit) {
+        int safeLimit = Math.max(1, Math.min(limit, MAX_PROJECTION_PAGE_SIZE));
+        return userMapper.selectProjectionPage(Math.max(0, afterId), safeLimit).stream()
+                .map(user -> new UserProfileSyncedEvent(user.getId(), user.getUsername(), user.getNickname(),
+                        user.getAvatarUrl(), user.getRole(), user.getStatus(),
+                        false, ProjectionVersionGenerator.next(userMapper)))
+                .toList();
+    }
+
+    private static List<Long> normalizeExcludeIds(Collection<Long> ids) {
+        if (ids == null || ids.isEmpty()) {
+            return List.of();
+        }
+        // 去空、去重并限制长度：IN 列表过长会拖慢 SQL，拉黑关系本身在上游已有上限
+        return ids.stream().filter(Objects::nonNull).distinct().limit(MAX_SEARCH_EXCLUDES).toList();
+    }
+
+    private static UserSearchItem toSearchItem(User user) {
+        return new UserSearchItem(user.getId(), user.getUsername(), user.getNickname(),
+                user.getAvatarUrl(), user.getRole(), user.getBio(), user.getCreatedAt());
+    }
+
+    @Override
+    public Map<Long, String> rolesOf(Collection<Long> userIds) {        if (userIds == null || userIds.isEmpty()) {
             return Map.of();
         }
         List<Long> distinctIds = userIds.stream().filter(Objects::nonNull).distinct().toList();
@@ -387,6 +459,18 @@ public class UserServiceImpl implements UserService {
         }
         return userMapper.selectBatchIds(distinctIds).stream()
                 .collect(Collectors.toMap(User::getId, User::getRole, (a, b) -> a, LinkedHashMap::new));
+    }
+
+    @Override
+    public MailUserProfile mailProfile(Long userId) {
+        // selectById 自带 @TableLogic 过滤：已注销与不存在同为 20004，mail 侧无需区分
+        User user = userId == null ? null : userMapper.selectById(userId);
+        if (user == null) {
+            throw new BizException(ErrorCode.NOT_FOUND, "用户不存在");
+        }
+        // 不过滤 status：封禁 / 禁言用户仍要收账号安全邮件
+        return new MailUserProfile(user.getId(), user.getUsername(), user.getEmail(),
+                user.getNickname(), false);
     }
 
     @Override
@@ -425,10 +509,19 @@ public class UserServiceImpl implements UserService {
     }
 
     @Override
+    public void adjustAcceptedAnswerCount(Long userId, int delta) {
+        userMapper.adjustAcceptedAnswerCount(userId, delta);
+        userSnapshotCache.evictAfterCommit(userId);
+        // 计数徽章（FIRST_ACCEPTED）：被采纳是正向贡献，只在 delta>0 时评估；只增不撤
+        if (delta > 0) {
+            eventPublisher.publishEvent(new BadgeEvaluationEvent(userId));
+        }
+    }
+
+    @Override
     public void adjustQuestionCount(Long userId, int delta) {
         userMapper.adjustQuestionCount(userId, delta);
-        userSnapshotCache.evictAfterCommit(userId);
-        // 计数徽章（FIRST_QUESTION）
+        userSnapshotCache.evictAfterCommit(userId);        // 计数徽章（FIRST_QUESTION）
         if (delta > 0) {
             eventPublisher.publishEvent(new BadgeEvaluationEvent(userId));
         }
@@ -579,7 +672,9 @@ public class UserServiceImpl implements UserService {
         userTokenService.revokeAllByUserId(target.getId());
         userSnapshotCache.evictAfterCommit(target.getId());
         userSnapshotCache.evictUsernameIndexAfterCommit();
-        return UserConverter.toAdminItem(requireUser(target.getId()));
+        User banned = requireUser(target.getId());
+        publishProjection(banned);
+        return UserConverter.toAdminItem(banned);
     }
 
     @Override
@@ -597,7 +692,9 @@ public class UserServiceImpl implements UserService {
                 .set(User::getPunishReason, null));
         userSnapshotCache.evictAfterCommit(target.getId());
         userSnapshotCache.evictUsernameIndexAfterCommit();
-        return UserConverter.toAdminItem(requireUser(target.getId()));
+        User unbanned = requireUser(target.getId());
+        publishProjection(unbanned);
+        return UserConverter.toAdminItem(unbanned);
     }
 
     @Override
@@ -685,7 +782,9 @@ public class UserServiceImpl implements UserService {
         userTokenService.revokeAllByUserId(targetId);
         userSnapshotCache.evictAfterCommit(targetId);
         userSnapshotCache.evictUsernameIndexAfterCommit();
-        return UserConverter.toAdminItem(requireUser(targetId));
+        User roleChanged = requireUser(targetId);
+        publishProjection(roleChanged);
+        return UserConverter.toAdminItem(roleChanged);
     }
 
     /**
@@ -732,7 +831,9 @@ public class UserServiceImpl implements UserService {
         userTokenService.revokeAllByUserId(targetId);
         userSnapshotCache.evictAfterCommit(targetId);
         userSnapshotCache.evictUsernameIndexAfterCommit();
-        return UserConverter.toAdminItem(requireUser(targetId));
+        User disabled = requireUser(targetId);
+        publishProjection(disabled);
+        return UserConverter.toAdminItem(disabled);
     }
 
     /**
@@ -763,7 +864,9 @@ public class UserServiceImpl implements UserService {
                 .set(User::getPunishReason, null));
         userSnapshotCache.evictAfterCommit(targetId);
         userSnapshotCache.evictUsernameIndexAfterCommit();
-        return UserConverter.toAdminItem(requireUser(targetId));
+        User enabled = requireUser(targetId);
+        publishProjection(enabled);
+        return UserConverter.toAdminItem(enabled);
     }
 
     /**
@@ -1061,6 +1164,13 @@ public class UserServiceImpl implements UserService {
      * 的「剥离」口径刻意不同，原因见 backend/README 已知取舍）。
      * 包外可见仅便于单测断言转义规则（public static，无状态纯函数）。
      */
+    /** 投影同步的统一出口：只发进程内事件，由 UserProjectionListener 在同一事务内落 Outbox */
+    private void publishProjection(User user) {
+        if (user != null && user.getId() != null) {
+            eventPublisher.publishEvent(new UserProjectionChangedEvent(user));
+        }
+    }
+
     public static String escapeLike(String keyword) {
         return keyword.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
     }

@@ -10,6 +10,11 @@ import com.stellarloft.identity.api.BlockPair;
 import com.stellarloft.identity.api.ReputationAction;
 import com.stellarloft.identity.api.ReputationLevel;
 import com.stellarloft.identity.api.UserBrief;
+import com.stellarloft.identity.api.UserProfileSyncedEvent;
+import com.stellarloft.identity.api.UserSearchItem;
+import com.stellarloft.identity.api.UserSearchPage;
+import com.stellarloft.identity.api.UserSearchQuery;
+import com.stellarloft.identity.api.UserSuggestQuery;
 import feign.FeignException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -157,6 +162,40 @@ public class UserFeignFacade implements UserFacade {
     @Override
     public void adjustAnswerCount(Long userId, int delta) {
         fireAndForget("adjustAnswerCount", userId, () -> api.adjustAnswerCount(userId, delta));
+    }
+
+    @Override
+    public UserSearchPage searchUsers(List<String> patterns, String q, String prefix, String sort,
+                                      int offset, int limit, Collection<Long> excludeUserIds) {
+        // 搜索是内容域读路径，但数据在 identity：失败即抛错（fail-closed），不能假装「没搜到」
+        UserSearchQuery query = new UserSearchQuery(patterns, q, prefix, sort, offset, limit,
+                toIdList(excludeUserIds));
+        UserSearchPage page = unwrap("searchUsers", null, () -> api.searchUsers(query));
+        return page == null ? new UserSearchPage(List.of(), 0) : page;
+    }
+
+    @Override
+    public List<UserSearchItem> suggestUsers(String q, String prefix, String pattern, int limit,
+                                             Collection<Long> excludeUserIds) {
+        UserSuggestQuery query = new UserSuggestQuery(q, prefix, pattern, limit, toIdList(excludeUserIds));
+        List<UserSearchItem> items = unwrap("suggestUsers", null, () -> api.suggestUsers(query));
+        return items == null ? List.of() : items;
+    }
+
+    @Override
+    public List<UserProfileSyncedEvent> projectionPage(long afterId, int limit) {
+        List<UserProfileSyncedEvent> page = unwrap("projectionPage", null,
+                () -> api.projectionPage(afterId, limit));
+        return page == null ? List.of() : page;
+    }
+
+    private static List<Long> toIdList(Collection<Long> ids) {
+        return ids == null || ids.isEmpty() ? null : ids.stream().filter(Objects::nonNull).distinct().toList();
+    }
+
+    @Override
+    public void adjustAcceptedAnswerCount(Long userId, int delta) {
+        fireAndForget("adjustAcceptedAnswerCount", userId, () -> api.adjustAcceptedAnswerCount(userId, delta));
     }
 
     @Override

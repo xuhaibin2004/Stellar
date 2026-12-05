@@ -8,13 +8,13 @@ import com.stellarloft.mail.map.EmailOutboxMapper;
 import com.stellarloft.mail.map.EmailPreferenceMapper;
 import com.stellarloft.mail.map.EmailSuppressionMapper;
 import com.stellarloft.mail.map.EmailUnsubscribeTokenMapper;
-import com.stellarloft.mail.map.MailUserDirectoryMapper;
+import com.stellarloft.mail.client.IdentityMailUserClient;
 import com.stellarloft.mail.map.MailUserView;
 import com.stellarloft.mail.service.MailAccountCleanupService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.StringUtils;
 
 import java.util.Locale;
@@ -36,32 +36,36 @@ public class MailAccountCleanupServiceImpl implements MailAccountCleanupService 
     private final EmailOutboxMapper emailOutboxMapper;
     private final EmailUnsubscribeTokenMapper emailUnsubscribeTokenMapper;
     private final EmailSuppressionMapper emailSuppressionMapper;
-    private final MailUserDirectoryMapper userDirectoryMapper;
+    private final IdentityMailUserClient userDirectory;
+    private final TransactionTemplate transactionTemplate;
 
     @Override
-    @Transactional
     public void deleteUserMailData(Long userId) {
         if (userId == null) {
             return;
         }
-        String email = userDirectoryMapper.findById(userId)
+        // 目录查询是跨服务 Feign：必须在事务外，事务只覆盖四张表的删除
+        String email = userDirectory.findById(userId)
                 .map(MailUserView::getEmail)
                 .filter(StringUtils::hasText)
                 .map(value -> value.trim().toLowerCase(Locale.ROOT))
                 .orElse(null);
 
-        emailPreferenceMapper.delete(new LambdaQueryWrapper<EmailPreference>()
-                .eq(EmailPreference::getUserId, userId));
-        int outboxDeleted = emailOutboxMapper.deleteByUserId(userId);
-        // V40：注册验证码在建号前发出，user_id 为 NULL，按 user_id 删不到，必须按邮箱再收口一次，
-        // 否则明文 to_email + 6 位验证码会一直留到 30 天保留期结束。
-        int anonymousOutboxDeleted = email == null ? 0 : emailOutboxMapper.deleteAnonymousByEmail(email);
-        emailUnsubscribeTokenMapper.delete(new LambdaQueryWrapper<EmailUnsubscribeToken>()
-                .eq(EmailUnsubscribeToken::getUserId, userId));
-        emailSuppressionMapper.delete(new LambdaQueryWrapper<EmailSuppression>()
-                .eq(EmailSuppression::getUserId, userId)
-                .or(email != null, w -> w.eq(EmailSuppression::getEmail, email)));
+        int[] counts = transactionTemplate.execute(status -> {
+            emailPreferenceMapper.delete(new LambdaQueryWrapper<EmailPreference>()
+                    .eq(EmailPreference::getUserId, userId));
+            int outboxDeleted = emailOutboxMapper.deleteByUserId(userId);
+            // V40：注册验证码在建号前发出，user_id 为 NULL，按 user_id 删不到，必须按邮箱再收口一次，
+            // 否则明文 to_email + 6 位验证码会一直留到 30 天保留期结束。
+            int anonymousOutboxDeleted = email == null ? 0 : emailOutboxMapper.deleteAnonymousByEmail(email);
+            emailUnsubscribeTokenMapper.delete(new LambdaQueryWrapper<EmailUnsubscribeToken>()
+                    .eq(EmailUnsubscribeToken::getUserId, userId));
+            emailSuppressionMapper.delete(new LambdaQueryWrapper<EmailSuppression>()
+                    .eq(EmailSuppression::getUserId, userId)
+                    .or(email != null, w -> w.eq(EmailSuppression::getEmail, email)));
+            return new int[]{outboxDeleted, anonymousOutboxDeleted};
+        });
         log.info("清理注销用户邮件数据完成: userId={}, outboxDeleted={}, anonymousOutboxDeleted={}",
-                userId, outboxDeleted, anonymousOutboxDeleted);
+                userId, counts == null ? 0 : counts[0], counts == null ? 0 : counts[1]);
     }
 }

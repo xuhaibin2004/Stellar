@@ -23,6 +23,10 @@ public class UserSyncEventListener {
             return;
         }
         for (UserInteractionSyncEvent.Command command : event.commands()) {
+            // 先判空再取 class：否则 command.getClass() 会先抛 NPE，掩盖真正的配置错误
+            if (command == null) {
+                throw new IllegalStateException("UserInteractionSyncEvent.Command 不能为 null");
+            }
             outboxWriter.append("content", "IDENTITY_COMMAND",
                     command.getClass().getSimpleName(),
                     "user:" + userIdOf(command),
@@ -31,6 +35,9 @@ public class UserSyncEventListener {
     }
 
     private static Long userIdOf(UserInteractionSyncEvent.Command command) {
+        if (command == null) {
+            throw new IllegalStateException("UserInteractionSyncEvent.Command 不能为 null");
+        }
         if (command instanceof UserInteractionSyncEvent.AdjustPostCount c) {
             return c.userId();
         }
@@ -38,6 +45,9 @@ public class UserSyncEventListener {
             return c.userId();
         }
         if (command instanceof UserInteractionSyncEvent.AdjustAnswerCount c) {
+            return c.userId();
+        }
+        if (command instanceof UserInteractionSyncEvent.AdjustAcceptedAnswerCount c) {
             return c.userId();
         }
         if (command instanceof UserInteractionSyncEvent.AdjustQuestionCount c) {
@@ -55,6 +65,10 @@ public class UserSyncEventListener {
         if (command instanceof UserInteractionSyncEvent.AwardBadge c) {
             return c.userId();
         }
-        return 0L;
+        // 新增命令若忘了在这里登记，宁可让 Outbox 写入失败（业务事务回滚），
+        // 也不能静默落到 user:0：那会让全站所有用户的事件串进同一条 aggregate_key，
+        // 既丢失「同用户严格保序」，又制造队首串行阻塞。
+        throw new IllegalStateException("未登记的 UserInteractionSyncEvent.Command: "
+                + command.getClass().getName());
     }
 }

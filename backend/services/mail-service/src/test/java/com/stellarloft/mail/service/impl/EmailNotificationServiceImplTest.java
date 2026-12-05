@@ -10,12 +10,13 @@ import com.stellarloft.mail.dto.MailTrigger;
 import com.stellarloft.mail.entity.EmailOutbox;
 import com.stellarloft.mail.entity.EmailUnsubscribeToken;
 import com.stellarloft.mail.map.EmailOutboxMapper;
-import com.stellarloft.mail.map.MailUserDirectoryMapper;
+import com.stellarloft.mail.client.IdentityMailUserClient;
 import com.stellarloft.mail.map.MailUserView;
 import com.stellarloft.mail.service.EmailPreferenceService;
 import com.stellarloft.mail.service.EmailSuppressionService;
 import com.stellarloft.mail.service.EmailUnsubscribeService;
 import com.stellarloft.mail.support.MailRateLimiter;
+import com.stellarloft.mail.support.TestTransactionTemplate;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -45,7 +46,7 @@ class EmailNotificationServiceImplTest {
     private EmailPreferenceService preferenceService;
     private EmailUnsubscribeService unsubscribeService;
     private EmailOutboxMapper outboxMapper;
-    private MailUserDirectoryMapper userDirectoryMapper;
+    private IdentityMailUserClient userDirectoryMapper;
     private EmailSuppressionService suppressionService;
     private MailRateLimiter mailRateLimiter;
     private EmailNotificationServiceImpl service;
@@ -55,7 +56,7 @@ class EmailNotificationServiceImplTest {
         preferenceService = mock(EmailPreferenceService.class);
         unsubscribeService = mock(EmailUnsubscribeService.class);
         outboxMapper = mock(EmailOutboxMapper.class);
-        userDirectoryMapper = mock(MailUserDirectoryMapper.class);
+        userDirectoryMapper = mock(IdentityMailUserClient.class);
         suppressionService = mock(EmailSuppressionService.class);
         mailRateLimiter = mock(MailRateLimiter.class);
 
@@ -64,7 +65,8 @@ class EmailNotificationServiceImplTest {
         properties.setBaseUrl("http://localhost:5173");
         properties.setApiBaseUrl("http://localhost:8080");
         service = new EmailNotificationServiceImpl(preferenceService, unsubscribeService, outboxMapper,
-                userDirectoryMapper, properties, suppressionService, mailRateLimiter, clock);
+                userDirectoryMapper, properties, suppressionService, mailRateLimiter, clock,
+                TestTransactionTemplate.create());
 
         MailUserView user = new MailUserView();
         user.setUsername("u7");
