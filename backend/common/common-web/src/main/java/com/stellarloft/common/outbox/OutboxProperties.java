@@ -42,4 +42,21 @@ public class OutboxProperties {
 
     /** Health probe scope, configured per service with the local producer name. */
     private List<String> healthProducers = List.of();
+
+    /**
+     * 指标采集范围：本服务真正拥有的 outbox producer。
+     *
+     * <p>拆库后每个服务只在自己的 schema 里建 {@code t_event_outbox}（notification /
+     * mail 甚至不建），因此指标不能沿用「全站 producer 写死列表」——那会让缺表的服务
+     * 在 JMX / Prometheus 采集时反复抛 SQL 异常。空列表表示不注册任何 Gauge。
+     */
+    private List<String> metricsProducers = List.of();
+
+    /**
+     * 指标采集范围：本服务真正写入 {@code t_event_inbox} 的 consumer 标识
+     * （与 {@code InboxGuard.execute(consumer, ...)} 的入参一致）。
+     *
+     * <p>空列表表示不注册任何 Gauge。
+     */
+    private List<String> metricsConsumers = List.of();
 }

@@ -16,8 +16,14 @@ spring:
       max-file-size: 5MB
       max-request-size: 10MB
   flyway:
+    # 垂直拆分 Phase 5：本服务只迁移自己的 schema（stellar_content）。
+    # 表结构不再由 content-service 统一代管——那是共库过渡期的临时约定，
+    # 拆库后若继续关闭，本服务的表永远建不出来。
     enabled: true
     locations: classpath:db/migration
+    # 刻意保持 false：存量单库切换必须先跑
+    # backend/docs/migration/vertical_split_data_migration.sql（显式建库 + 搬数 + 校验），
+    # 否则 baseline-on-migrate 会把「已有数据的库」整体标记为基线，V1 的建表语句被静默跳过。
     baseline-on-migrate: false
   datasource:
     hikari:
@@ -110,6 +116,10 @@ stellar:
     enabled: ${STELLAR_REDIS_ENABLED:true}
   outbox:
     health-producers: [content]
+    # 指标只采集本域队列（P0-3）。content 既是 producer 也是 consumer：
+    # InternalUserProjectionController 用 consumer="content" 做 InboxGuard 幂等。
+    metrics-producers: [content]
+    metrics-consumers: [content]
     dispatch-interval-ms: ${STELLAR_OUTBOX_DISPATCH_INTERVAL_MS:2000}
     batch-size: ${STELLAR_OUTBOX_BATCH_SIZE:50}
     max-attempts: ${STELLAR_OUTBOX_MAX_ATTEMPTS:10}
