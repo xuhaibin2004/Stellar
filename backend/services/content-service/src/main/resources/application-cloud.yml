@@ -2,14 +2,19 @@
 #
 # 本文件刻意不保留任何默认地址：仓库内不出现测试机公网 IP、默认数据库账号，也不内置关闭 TLS 的连接参数。
 # 部署时必须由环境变量显式注入（缺失即启动失败，属预期的 fail-fast，避免误连到别人的库）。
-# 必需变量：STELLAR_DB_URL、STELLAR_DB_USERNAME、REDIS_HOST、NACOS_ADDR；
+# 必需变量：STELLAR_CONTENT_DB_URL（本服务独占库 stellar_content）、STELLAR_DB_USERNAME、REDIS_HOST、NACOS_ADDR；
 # 密码可用 STELLAR_DB_PASSWORD / REDIS_PASSWORD / NACOS_PASSWORD 分别覆盖，或统一注入 MiddlewarePassword。
 # 生产使用 SPRING_PROFILES_ACTIVE=cloud；dev,cloud 仅用于本地联调，
 # 密钥守卫仍按生产口径校验（JWT / Internal / TOTP 必须显式配置）。
 spring:
+  flyway:
+    # MySQL 专属 DDL（FULLTEXT ... WITH PARSER ngram）单独放在一个 location：
+    # H2 不认该语法，而 Flyway 会把一个 location 下的脚本全部执行，
+    # 因此只在本机 / 生产这两条「真 MySQL」的 profile 上追加，测试永远不加载它。
+    locations: classpath:db/migration,classpath:db/migration-mysql
   datasource:
     # 连接串（含 useSSL / serverTimezone 等参数）全部由部署环境提供，仓库内不写死
-    url: ${STELLAR_DB_URL}
+    url: ${STELLAR_CONTENT_DB_URL}
     username: ${STELLAR_DB_USERNAME}
     password: "${STELLAR_DB_PASSWORD:${MiddlewarePassword:}}"
   data:
@@ -37,11 +42,11 @@ springdoc:
 
 stellar:
   datasource:
-    # 无独立从库时 read / write 两个池共享 STELLAR_DB_URL，
+    # 无独立从库时 read / write 两个池共享同一个库连接串，
     # 两池连接数都算在同一个 MySQL 预算里：budget 需按「写池 + 读池」之和评估。
     rw-split:
       read:
-        jdbc-url: ${STELLAR_DB_READ_URL:${STELLAR_DB_URL}}
+        jdbc-url: ${STELLAR_CONTENT_DB_READ_URL:${STELLAR_CONTENT_DB_URL}}
         username: ${STELLAR_DB_READ_USERNAME:${STELLAR_DB_USERNAME}}
         password: "${STELLAR_DB_READ_PASSWORD:${STELLAR_DB_PASSWORD:${MiddlewarePassword:}}}"
     budget:

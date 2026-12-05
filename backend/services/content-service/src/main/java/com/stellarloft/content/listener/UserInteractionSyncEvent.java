@@ -22,6 +22,13 @@ public record UserInteractionSyncEvent(List<Command> commands) {
     public record AdjustAnswerCount(Long userId, int delta) implements Command {
     }
 
+    /**
+     * 被采纳回答数（采纳榜解耦）：某个回答从「未采纳」变「采纳」时 +1，
+     * 从「已采纳」变「未采纳」（切换采纳 / 删除已采纳回答）时 -1。
+     */
+    public record AdjustAcceptedAnswerCount(Long userId, int delta) implements Command {
+    }
+
     public record AdjustQuestionCount(Long userId, int delta) implements Command {
     }
 

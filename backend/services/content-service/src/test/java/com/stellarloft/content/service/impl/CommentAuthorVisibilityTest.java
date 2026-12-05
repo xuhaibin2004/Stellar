@@ -93,7 +93,7 @@ class CommentAuthorVisibilityTest {
 
         assertThat(executed).hasSize(1);
         String sql = executed.get(0).getSqlSegment();
-        assertThat(sql).contains("NOT EXISTS (SELECT 1 FROM t_user u WHERE u.id = author_id")
+        assertThat(sql).contains("NOT EXISTS (SELECT 1 FROM t_content_user_projection u WHERE u.user_id = author_id")
                 .contains("'BANNED','DISABLED'")
                 .containsPattern("OR author_id = #\\{ew\\.paramNameValuePairs\\.MPGENVAL\\d+}");
         // viewerId 必须走参数绑定而不是拼进 SQL
@@ -105,7 +105,7 @@ class CommentAuthorVisibilityTest {
         service.pageRootComments(1L, 1, 10, "newest", null);
 
         String sql = executed.get(0).getSqlSegment();
-        assertThat(sql).contains("NOT EXISTS (SELECT 1 FROM t_user u WHERE u.id = author_id");
+        assertThat(sql).contains("NOT EXISTS (SELECT 1 FROM t_content_user_projection u WHERE u.user_id = author_id");
         assertThat(sql).doesNotContain("OR author_id =");
     }
 
@@ -119,7 +119,7 @@ class CommentAuthorVisibilityTest {
         service.pageReplies(100L, 1, 10, 7L);
 
         String sql = executed.get(0).getSqlSegment();
-        assertThat(sql).contains("NOT EXISTS (SELECT 1 FROM t_user u WHERE u.id = author_id");
+        assertThat(sql).contains("NOT EXISTS (SELECT 1 FROM t_content_user_projection u WHERE u.user_id = author_id");
         assertThat(params(executed.get(0))).containsValue(7L);
     }
 
@@ -141,7 +141,7 @@ class CommentAuthorVisibilityTest {
         verify(commentMapper, atLeastOnce()).selectList(captor.capture());
         assertThat(captor.getAllValues()).hasSize(2).allSatisfy(wrapper ->
                 assertThat(wrapper.getSqlSegment())
-                        .contains("NOT EXISTS (SELECT 1 FROM t_user u WHERE u.id = author_id"));
+                        .contains("NOT EXISTS (SELECT 1 FROM t_content_user_projection u WHERE u.user_id = author_id"));
     }
 
     @Test

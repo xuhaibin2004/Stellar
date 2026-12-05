@@ -23,7 +23,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * V53 动态敏感词词库迁移的 <b>真实 SQL</b> 回归（H2 {@code MODE=MySQL}）。
  *
  * <p>与 V52 的迁移测试同口径：<b>直接从 classpath 读取并执行
- * {@code db/migration/V53__dynamic_sensitive_words.sql}</b>，不维护手抄副本，
+ * {@code db/migration-legacy/V53__dynamic_sensitive_words.sql}</b>，不维护手抄副本，
  * 因此脚本改动不会被测试漏掉。仅有两处测试口径替换，均在代码里就近注明。
  *
  * <p>覆盖 H2 与 MySQL 语义必须一致的四件事：默认值、归一化列的唯一键（大小写/全半角变体互斥）、
@@ -31,7 +31,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  */
 class SensitiveWordMigrationTest {
 
-    private static final String V53_SCRIPT = "db/migration/V53__dynamic_sensitive_words.sql";
+    private static final String V53_SCRIPT = "db/migration-legacy/V53__dynamic_sensitive_words.sql";
 
     /** 测试口径：MySQL 的 utf8mb4_0900_ai_ci 在 H2 用 VARCHAR_IGNORECASE 模拟 */
     private static final String MYSQL_NORMALIZED_COLUMN = "normalized_word VARCHAR(64)";

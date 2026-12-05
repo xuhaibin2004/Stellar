@@ -108,8 +108,10 @@ public class ContentAccountPurgeService {
         List<PostInteractionRevocation> postRevocations = buildPostRevocations(userId);
         List<AnswerInteractionRevocation> answerRevocations = buildAnswerRevocations(userId);
         List<AnswerCountDelta> answerCountDeltas = new ArrayList<>();
+        List<AnswerCountDelta> acceptedAnswerCountDeltas = new ArrayList<>();
         List<ReputationAdjustment> reputationAdjustments = new ArrayList<>();
-        collectAnswerAdjustments(userId, questionIds, answerCountDeltas, answerRevocations, reputationAdjustments);
+        collectAnswerAdjustments(userId, questionIds, answerCountDeltas, acceptedAnswerCountDeltas,
+                answerRevocations, reputationAdjustments);
         answerRevocations = mergeAnswerRevocations(answerRevocations);
         collectUserAnswerAdjustments(userId, reputationAdjustments);
         List<String> uploadPaths = collectUploadPaths(userId);
@@ -161,7 +163,8 @@ public class ContentAccountPurgeService {
                 uploadPaths.size(), followedTagIds.size());
         return new ContentPurgeResult(postIds.size(), questionIds.size(), finalAnswerIds.size(),
                 finalPostCommentIds.size() + finalAnswerCommentIds.size() + finalQuestionCommentIds.size(),
-                postRevocations, answerRevocations, answerCountDeltas, reputationAdjustments, uploadPaths);
+                postRevocations, answerRevocations, answerCountDeltas, reputationAdjustments, uploadPaths,
+                acceptedAnswerCountDeltas);
     }
 
     /** DB 事务提交后由控制器调用；文件失败只记日志。 */
@@ -208,12 +211,14 @@ public class ContentAccountPurgeService {
 
     private void collectAnswerAdjustments(Long userId, List<Long> questionIds,
                                           List<AnswerCountDelta> answerCountDeltas,
+                                          List<AnswerCountDelta> acceptedAnswerCountDeltas,
                                           List<AnswerInteractionRevocation> answerRevocations,
                                           List<ReputationAdjustment> reputationAdjustments) {
         if (questionIds.isEmpty()) {
             return;
         }
         Map<Long, Integer> countsByAuthor = new LinkedHashMap<>();
+        Map<Long, Integer> acceptedCountsByAuthor = new LinkedHashMap<>();
         for (QuestionAnswerRow row : queryBatches(questionIds, purgeMapper::selectAnswersByQuestionIds)) {
             boolean counted = "PUBLISHED".equals(row.getStatus()) || "HIDDEN".equals(row.getStatus());
             boolean published = "PUBLISHED".equals(row.getStatus());
@@ -228,10 +233,14 @@ public class ContentAccountPurgeService {
                 if (row.getIsAccepted() != null && row.getIsAccepted() == 1) {
                     reputationAdjustments.add(new ReputationAdjustment(
                             row.getAuthorId(), "ANSWER_ACCEPT_CANCELED", "ANSWER", row.getId()));
+                    // 采纳榜解耦：他人被采纳的回答随问题级联删除 → 该作者被采纳数 -1
+                    acceptedCountsByAuthor.merge(row.getAuthorId(), -1, Integer::sum);
                 }
             }
         }
         countsByAuthor.forEach((authorId, delta) -> answerCountDeltas.add(new AnswerCountDelta(authorId, delta)));
+        acceptedCountsByAuthor.forEach(
+                (authorId, delta) -> acceptedAnswerCountDeltas.add(new AnswerCountDelta(authorId, delta)));
     }
 
     private void collectUserAnswerAdjustments(Long userId, List<ReputationAdjustment> reputationAdjustments) {

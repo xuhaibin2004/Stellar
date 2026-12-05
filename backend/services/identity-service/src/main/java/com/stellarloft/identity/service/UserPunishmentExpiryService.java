@@ -5,6 +5,7 @@ import com.stellarloft.common.cache.UserSnapshotCache;
 import com.stellarloft.identity.config.PunishmentExpiryProperties;
 import com.stellarloft.identity.entity.User;
 import com.stellarloft.identity.event.AccountPunishmentLiftedEvent;
+import com.stellarloft.identity.event.UserProjectionChangedEvent;
 import com.stellarloft.identity.map.UserMapper;
 import com.stellarloft.identity.outbox.AccountNoticeOutbox;
 import com.stellarloft.moderation.api.AuditRecorder;
@@ -86,6 +87,11 @@ public class UserPunishmentExpiryService {
         }
         recordAudit(ModerationAction.USER_AUTO_UNBAN, userId, DETAIL_UNBAN);
         publishLifted(userId, true, now);
+        // 自动解封同样要刷新 content 的可见性投影：到期用户的内容必须立刻重新可见
+        User restored = userMapper.selectById(userId);
+        if (restored != null) {
+            eventPublisher.publishEvent(new UserProjectionChangedEvent(restored));
+        }
         if (properties.isUnbanEmailEnabled()) {
             // 与状态恢复同事务写 Outbox：邮件投递失败由 dispatcher 重试，不会让解封回滚
             accountNoticeOutbox.append(userId, NOTICE_ACCOUNT_UNBANNED, now);

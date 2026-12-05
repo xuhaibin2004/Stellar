@@ -30,7 +30,7 @@ class AccountRemoteDataPurgerTest {
     @Test
     void purgesMailThenNotificationThenGovernanceThenContent() {
         ContentPurgeResult result = new ContentPurgeResult(0, 0, 0, 0,
-                List.of(), List.of(), List.of(), List.of(), List.of());
+                List.of(), List.of(), List.of(), List.of(), List.of(), List.of());
         when(contentClient.purge(7L)).thenReturn(result);
 
         purger.purge(7L);

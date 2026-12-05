@@ -59,6 +59,13 @@ public class ContentPurgeAdjustmentApplier {
                 }
             }
         }
+        if (result.acceptedAnswerCountDeltas() != null) {
+            for (AnswerCountDelta row : result.acceptedAnswerCountDeltas()) {
+                if (row.userId() != null && row.delta() != 0) {
+                    userService.adjustAcceptedAnswerCount(row.userId(), row.delta());
+                }
+            }
+        }
         if (result.reputationAdjustments() != null) {
             Set<String> seen = new HashSet<>();
             for (ReputationAdjustment row : result.reputationAdjustments()) {

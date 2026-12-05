@@ -301,9 +301,14 @@ public class QuestionServiceImpl implements QuestionService {
             answers.stream()
                     .filter(answer -> answer.getId().equals(question.getAcceptedAnswerId()))
                     .findFirst()
-                    .ifPresent(accepted -> syncCommands.add(new UserInteractionSyncEvent.AdjustReputation(
-                            accepted.getAuthorId(), ReputationAction.ANSWER_ACCEPT_CANCELED,
-                            "ANSWER", accepted.getId())));
+                    .ifPresent(accepted -> {
+                        syncCommands.add(new UserInteractionSyncEvent.AdjustReputation(
+                                accepted.getAuthorId(), ReputationAction.ANSWER_ACCEPT_CANCELED,
+                                "ANSWER", accepted.getId()));
+                        // 采纳榜解耦：问题删除会级联删除其采纳回答 → 作者被采纳数 -1
+                        syncCommands.add(new UserInteractionSyncEvent.AdjustAcceptedAnswerCount(
+                                accepted.getAuthorId(), -1));
+                    });
         }
         for (Answer answer : answers) {
             if ((Answer.STATUS_PUBLISHED.equals(answer.getStatus())

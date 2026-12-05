@@ -9,7 +9,7 @@ import com.stellarloft.mail.vo.EmailSuppressionAdminItem;
 import com.stellarloft.mail.vo.EmailSuppressionResponse;
 import com.stellarloft.mail.entity.EmailSuppression;
 import com.stellarloft.mail.map.EmailSuppressionMapper;
-import com.stellarloft.mail.map.MailUserDirectoryMapper;
+import com.stellarloft.mail.client.IdentityMailUserClient;
 import com.stellarloft.mail.map.MailUserView;
 import com.stellarloft.mail.service.EmailSuppressionService;
 import com.stellarloft.mail.support.MailMetrics;
@@ -40,7 +40,7 @@ public class EmailSuppressionServiceImpl implements EmailSuppressionService {
     public static final String REASON_BOUNCE_PERMANENT = "BOUNCE_PERMANENT";
 
     private final EmailSuppressionMapper suppressionMapper;
-    private final MailUserDirectoryMapper userDirectoryMapper;
+    private final IdentityMailUserClient userDirectory;
 
     private static String normalize(String email) {
         return email == null ? null : email.trim().toLowerCase(Locale.ROOT);
@@ -103,7 +103,7 @@ public class EmailSuppressionServiceImpl implements EmailSuppressionService {
         if (userId == null) {
             return EmailSuppressionConverter.toVo(null);
         }
-        String email = userDirectoryMapper.findById(userId).map(MailUserView::getEmail).orElse(null);
+        String email = userDirectory.findById(userId).map(MailUserView::getEmail).orElse(null);
         return EmailSuppressionConverter.toVo(findByEmail(email).orElse(null));
     }
 

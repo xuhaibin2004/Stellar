@@ -64,8 +64,8 @@ class SearchMapperFilterSqlTest {
     private static void createSchema(DataSource dataSource) throws SQLException {
         try (Connection connection = dataSource.getConnection(); Statement statement = connection.createStatement()) {
             statement.execute("""
-                    CREATE TABLE t_user (
-                        id BIGINT PRIMARY KEY, deleted INT NOT NULL DEFAULT 0, status VARCHAR(16) NOT NULL,
+                    CREATE TABLE t_content_user_projection (
+                        user_id BIGINT PRIMARY KEY, deleted INT NOT NULL DEFAULT 0, status VARCHAR(16) NOT NULL,
                         username VARCHAR(50), nickname VARCHAR(50), avatar_url VARCHAR(255), role VARCHAR(16)
                     )""");
             statement.execute("CREATE TABLE t_board (id BIGINT PRIMARY KEY, name VARCHAR(50))");
@@ -125,7 +125,7 @@ class SearchMapperFilterSqlTest {
 
     private void seedContent() throws SQLException {
         Statement statement = session.getConnection().createStatement();
-        statement.executeUpdate("INSERT INTO t_user (id, status, username, nickname, role) VALUES "
+        statement.executeUpdate("INSERT INTO t_content_user_projection (user_id, status, username, nickname, role) VALUES "
                 + "(100, 'ACTIVE', 'alice', 'Alice', 'USER'),"
                 + "(101, 'BANNED', 'banned', 'Banned', 'USER'),"
                 + "(102, 'ACTIVE', 'blocked', 'Blocked', 'USER')");

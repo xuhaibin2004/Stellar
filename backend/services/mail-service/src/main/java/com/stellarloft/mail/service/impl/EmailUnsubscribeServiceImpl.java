@@ -9,7 +9,7 @@ import com.stellarloft.mail.entity.EmailPreference;
 import com.stellarloft.mail.entity.EmailUnsubscribeToken;
 import com.stellarloft.mail.map.EmailPreferenceMapper;
 import com.stellarloft.mail.map.EmailUnsubscribeTokenMapper;
-import com.stellarloft.mail.map.MailUserDirectoryMapper;
+import com.stellarloft.mail.client.IdentityMailUserClient;
 import com.stellarloft.mail.map.MailUserView;
 import com.stellarloft.mail.service.EmailUnsubscribeService;
 import com.stellarloft.mail.domain.service.MailCategory;
@@ -46,7 +46,7 @@ public class EmailUnsubscribeServiceImpl implements EmailUnsubscribeService {
 
     private final EmailUnsubscribeTokenMapper tokenMapper;
     private final EmailPreferenceMapper preferenceMapper;
-    private final MailUserDirectoryMapper userDirectoryMapper;
+    private final IdentityMailUserClient userDirectory;
     private final MailProperties properties;
     private final Clock clock;
 
@@ -90,7 +90,7 @@ public class EmailUnsubscribeServiceImpl implements EmailUnsubscribeService {
         MailCategory category = MailCategory.parse(row.getCategory());
         boolean used = row.getUsedAt() != null;
         boolean expired = row.getExpiresAt() == null || !row.getExpiresAt().isAfter(LocalDateTime.now(clock));
-        String emailMasked = userDirectoryMapper.findById(row.getUserId())
+        String emailMasked = userDirectory.findById(row.getUserId())
                 .map(MailUserView::getEmail)
                 .map(MailMask::maskEmail)
                 .orElse("");

@@ -39,6 +39,11 @@ public interface IdentityCommandFeignApi {
                                           @PathVariable("userId") Long userId,
                                           @RequestParam("delta") int delta);
 
+    @PostMapping("/{userId}/counters/accepted-answers")
+    ApiResponse<Void> adjustAcceptedAnswerCount(@RequestHeader("X-Event-Id") String eventId,
+                                                @PathVariable("userId") Long userId,
+                                                @RequestParam("delta") int delta);
+
     @PostMapping("/{userId}/reputation")
     ApiResponse<Void> adjustReputation(@RequestHeader("X-Event-Id") String eventId,
                                        @PathVariable("userId") Long userId,

@@ -18,7 +18,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 /**
  * V55 用户申诉工单表迁移的 <b>真实脚本</b> 回归（H2 {@code MODE=MySQL}）。
  *
- * <p>直接从 classpath 读取并执行 {@code db/migration/V55__appeal_system.sql}：迁移脚本的 DDL
+ * <p>直接从 classpath 读取并执行 {@code db/migration-legacy/V55__appeal_system.sql}：迁移脚本的 DDL
  * 本身在 H2 上跑一遍，不维护手抄副本，脚本改动不会被测试漏掉——与
  * {@link AccountDeletionFreezeMigrationTest} 同一模式。{@code AppealMapperTest}
  * （governance-service）里复制粘贴的 {@code CREATE TABLE} 字符串本身容易与脚本漂移，
@@ -31,7 +31,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  */
 class V55AppealSystemMigrationTest {
 
-    private static final String V55_SCRIPT = "db/migration/V55__appeal_system.sql";
+    private static final String V55_SCRIPT = "db/migration-legacy/V55__appeal_system.sql";
 
     @Test
     void migrationCreatesAppealTableExecutableVerbatim() throws Exception {

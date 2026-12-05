@@ -45,7 +45,7 @@ import static org.mockito.Mockito.mock;
  * V52 标签关注迁移的 <b>真实 SQL</b> 回归（H2 {@code MODE=MySQL} + 真实 MyBatis）。
  *
  * <p>建表 = V51 之后的 {@code t_tag} 列集，随后<b>直接从 classpath 读取并执行
- * {@code db/migration/V52__tag_follow.sql}</b>：迁移脚本的 DDL 本身也在 H2 上跑一遍，
+ * {@code db/migration-legacy/V52__tag_follow.sql}</b>：迁移脚本的 DDL 本身也在 H2 上跑一遍，
  * 不维护手抄副本，因此脚本改动不会被测试漏掉。
  *
  * <p>覆盖 9.3「Phase 4」验收里 Mockito 覆盖不到的语义：唯一键幂等、停用标签不参与关注流但仍在
@@ -53,7 +53,7 @@ import static org.mockito.Mockito.mock;
  */
 class TagFollowMigrationTest {
 
-    private static final String V52_SCRIPT = "db/migration/V52__tag_follow.sql";
+    private static final String V52_SCRIPT = "db/migration-legacy/V52__tag_follow.sql";
 
     private SqlSessionFactory factory;
     private SqlSession session;

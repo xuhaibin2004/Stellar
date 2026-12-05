@@ -19,7 +19,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 /**
  * V54 账号注销冻结迁移的 <b>真实脚本</b> 回归（H2 {@code MODE=MySQL}）。
  *
- * <p>直接从 classpath 读取并执行 {@code db/migration/V54__account_deletion_freeze.sql}：
+ * <p>直接从 classpath 读取并执行 {@code db/migration-legacy/V54__account_deletion_freeze.sql}：
  * 迁移脚本的 DDL 本身在 H2 上跑一遍，不维护手抄副本，脚本改动不会被测试漏掉。
  *
  * <p>语义：只新增一个可空列 {@code deletion_frozen_at}，存量行必须保持 NULL
@@ -27,7 +27,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  */
 class AccountDeletionFreezeMigrationTest {
 
-    private static final String V54_SCRIPT = "db/migration/V54__account_deletion_freeze.sql";
+    private static final String V54_SCRIPT = "db/migration-legacy/V54__account_deletion_freeze.sql";
     private static final LocalDateTime NOW = LocalDateTime.of(2026, 12, 1, 9, 30);
 
     @Test

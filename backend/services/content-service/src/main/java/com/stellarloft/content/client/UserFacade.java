@@ -5,9 +5,11 @@ import com.stellarloft.identity.api.BlockPair;
 import com.stellarloft.identity.api.ReputationAction;
 import com.stellarloft.identity.api.ReputationLevel;
 import com.stellarloft.identity.api.UserBrief;
+import com.stellarloft.identity.api.UserProfileSyncedEvent;
+import com.stellarloft.identity.api.UserSearchItem;
+import com.stellarloft.identity.api.UserSearchPage;
 
-import java.util.Collection;
-import java.util.List;
+import java.util.Collection;import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -62,7 +64,26 @@ public interface UserFacade {
 
     void adjustAnswerCount(Long userId, int delta);
 
+    /** 调整被采纳回答数（采纳 +1 / 切换或删除已采纳 -1；采纳榜只读该计数） */
+    void adjustAcceptedAnswerCount(Long userId, int delta);
+
     void adjustQuestionCount(Long userId, int delta);
+
+    /**
+     * 用户搜索（数据所有者 identity 执行）：content 库没有 t_user，搜索必须走内部接口。
+     *
+     * <p>失败策略是 <b>fail-closed</b>：身份服务不可用时抛错，而不是返回「0 条结果」——
+     * 让用户看到「搜不到」比 500 更有误导性。
+     */
+    UserSearchPage searchUsers(List<String> patterns, String q, String prefix, String sort,
+                               int offset, int limit, Collection<Long> excludeUserIds);
+
+    /** 搜索联想（用户名 / 昵称），最多 limit 条 */
+    List<UserSearchItem> suggestUsers(String q, String prefix, String pattern, int limit,
+                                      Collection<Long> excludeUserIds);
+
+    /** 投影回填游标（运维）：按 id 升序导出未注销用户的投影快照 */
+    List<UserProfileSyncedEvent> projectionPage(long afterId, int limit);
 
     void adjustReputation(Long userId, ReputationAction action, String targetType, Long targetId);
 

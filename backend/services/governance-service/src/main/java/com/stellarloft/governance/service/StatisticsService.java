@@ -12,7 +12,10 @@ import java.util.List;
 
 /**
  * 数据统计服务（仅 ADMIN，只读）。
- * 依赖方向：statistics 不依赖任何业务模块的 Service（只读跨表聚合的例外见 StatisticsMapper 注释）。
+ *
+ * <p>依赖方向：statistics 不依赖任何业务模块的 Service，只依赖
+ * {@code StatisticsSnapshotFacade}（跨域统计的内部 RPC 门面）与本域 {@code StatisticsMapper}。
+ * 垂直拆分后不再有「只读跨表聚合」例外——外部域的数据一律由数据所有者自己聚合。
  */
 public interface StatisticsService {
 

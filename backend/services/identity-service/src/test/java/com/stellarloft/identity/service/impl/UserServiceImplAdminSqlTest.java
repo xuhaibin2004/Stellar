@@ -140,6 +140,7 @@ class UserServiceImplAdminSqlTest {
                 + "deletion_frozen_at TIMESTAMP NULL,"
                 + "post_count INT NOT NULL DEFAULT 0,"
                 + "answer_count INT NOT NULL DEFAULT 0,"
+                + "accepted_answer_count INT NOT NULL DEFAULT 0,"
                 + "question_count INT NOT NULL DEFAULT 0,"
                 + "follower_count INT NOT NULL DEFAULT 0,"
                 + "following_count INT NOT NULL DEFAULT 0,"

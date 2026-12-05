@@ -25,7 +25,8 @@ class ContentPurgeAdjustmentApplierTest {
                 List.of(new AnswerInteractionRevocation(77L, 60L, 3)),
                 List.of(new AnswerCountDelta(99L, -1)),
                 List.of(new ReputationAdjustment(88L, "QUESTION_ANSWER_RETRACTED", "ANSWER", 30L)),
-                List.of());
+                List.of(),
+                List.of(new AnswerCountDelta(77L, -1)));
 
         applier.apply(result);
 
@@ -33,6 +34,8 @@ class ContentPurgeAdjustmentApplierTest {
         verify(userService).revokePostInteractions(99L, 40L, 2, 1);
         verify(userService).revokeAnswerInteractions(77L, 60L, 3);
         verify(userService).adjustAnswerCount(99L, -1);
+        // 采纳榜解耦：已采纳回答随问题级联删除时，作者被采纳数单独回写
+        verify(userService).adjustAcceptedAnswerCount(77L, -1);
         verify(userService).adjustReputation(
                 88L, ReputationAction.QUESTION_ANSWER_RETRACTED, "ANSWER", 30L);
     }

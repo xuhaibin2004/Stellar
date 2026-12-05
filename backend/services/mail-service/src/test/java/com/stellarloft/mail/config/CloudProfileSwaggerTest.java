@@ -41,6 +41,9 @@ class CloudProfileSwaggerTest {
         assertThat(raw).doesNotContain("username: root");
         assertThat(raw).doesNotContain("useSSL=false");
         // 数据库连接串必须整体来自环境变量，不能留默认值
-        assertThat(raw).contains("url: ${STELLAR_DB_URL}");
+        // 连接串必须来自本服务独占的变量，且不许回落到共享的 STELLAR_DB_URL——
+        // 那种回退在启动期完全静默，会把 5 个服务又指回同一个库，垂直拆分等于白做
+        assertThat(raw).contains("url: ${STELLAR_MAIL_DB_URL}");
+        assertThat(raw).doesNotContain("${STELLAR_DB_URL}");
     }
 }

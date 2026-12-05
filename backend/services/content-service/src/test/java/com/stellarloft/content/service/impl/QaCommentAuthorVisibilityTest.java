@@ -112,7 +112,7 @@ class QaCommentAuthorVisibilityTest {
         service.pageRootComments(21L, 1, 10, "newest", null);
 
         String sql = executed.get(0).getSqlSegment();
-        assertThat(sql).contains("NOT EXISTS (SELECT 1 FROM t_user u WHERE u.id = author_id");
+        assertThat(sql).contains("NOT EXISTS (SELECT 1 FROM t_content_user_projection u WHERE u.user_id = author_id");
         assertThat(sql).doesNotContain("OR author_id =");
         verify(userFacade, never()).listBlockedRelationIds(any());
     }
@@ -259,7 +259,7 @@ class QaCommentAuthorVisibilityTest {
 
     private static void assertAuthorClause(Wrapper<?> wrapper, long viewerId) {
         String sql = wrapper.getSqlSegment();
-        assertThat(sql).contains("NOT EXISTS (SELECT 1 FROM t_user u WHERE u.id = author_id")
+        assertThat(sql).contains("NOT EXISTS (SELECT 1 FROM t_content_user_projection u WHERE u.user_id = author_id")
                 .contains("'BANNED','DISABLED'")
                 .containsPattern("OR author_id = #\\{ew\\.paramNameValuePairs\\.MPGENVAL\\d+}");
         if (wrapper instanceof AbstractWrapper<?, ?, ?> abstractWrapper) {

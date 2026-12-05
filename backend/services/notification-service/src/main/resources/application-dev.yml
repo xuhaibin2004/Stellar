@@ -1,7 +1,11 @@
+# 本地开发环境配置（本机中间件 + 本服务独占 schema）。
+#
+# 垂直拆分 Phase 5 之后，五个服务各连各的库：stellar_notification。
+# 本机首次启动时 Flyway 会自动建库建表（连接串带 createDatabaseIfNotExist=true），
+# 生产环境请通过 STELLAR_NOTIFICATION_DB_URL / STELLAR_DB_USERNAME / STELLAR_DB_PASSWORD 覆盖。
 spring:
   datasource:
-    # 本机 MySQL 过渡期共库 stellarloft
-    url: ${STELLAR_DB_URL:jdbc:mysql://127.0.0.1:3306/stellarloft?useUnicode=true&characterEncoding=UTF-8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true&createDatabaseIfNotExist=true}
+    url: ${STELLAR_NOTIFICATION_DB_URL:jdbc:mysql://127.0.0.1:3306/stellar_notification?useUnicode=true&characterEncoding=UTF-8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true&createDatabaseIfNotExist=true}
     username: ${STELLAR_DB_USERNAME:root}
     password: "${STELLAR_DB_PASSWORD:123456}"
   data:

@@ -1,7 +1,8 @@
 package com.stellarloft.content.service.impl;
 
-import com.stellarloft.content.client.UserFacade;
-import com.stellarloft.content.domain.service.QuestionHotScore;
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
+import com.stellarloft.content.client.UserFacade;import com.stellarloft.content.domain.service.QuestionHotScore;
 import com.stellarloft.content.domain.service.ReviewPolicy;
 import com.stellarloft.content.domain.service.SensitiveContentGuard;
 import com.stellarloft.content.entity.Answer;
@@ -22,6 +23,7 @@ import com.stellarloft.content.vo.AnswerView;
 import com.stellarloft.content.vo.QuestionRef;
 import com.stellarloft.identity.api.ReputationAction;
 import com.stellarloft.identity.api.UserBrief;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -60,6 +62,9 @@ class AnswerServiceImplAcceptConcurrencyTest {
 
     @BeforeEach
     void setUp() {
+        // LambdaUpdateWrapper 依赖 MyBatis-Plus 的实体元数据缓存；单类运行时不依赖其他测试的副作用
+        TableInfoHelper.initTableInfo(
+                new MapperBuilderAssistant(new MybatisConfiguration(), ""), Question.class);
         answerMapper = mock(AnswerMapper.class);
         questionMapper = mock(QuestionMapper.class);
         answerVoteMapper = mock(AnswerVoteMapper.class);
@@ -135,6 +140,9 @@ class AnswerServiceImplAcceptConcurrencyTest {
                 .orElseThrow();
         assertThat(syncEvent.commands()).containsExactly(
                 new UserInteractionSyncEvent.AdjustReputation(21L, ReputationAction.ANSWER_ACCEPT_CANCELED, "ANSWER", 201L),
+                // 采纳榜解耦：旧采纳作者 -1、新采纳作者 +1，identity 不再跨库 JOIN t_answer
+                new UserInteractionSyncEvent.AdjustAcceptedAnswerCount(21L, -1),
+                new UserInteractionSyncEvent.AdjustAcceptedAnswerCount(20L, 1),
                 new UserInteractionSyncEvent.AdjustReputation(20L, ReputationAction.ANSWER_ACCEPTED, "ANSWER", 202L),
                 new UserInteractionSyncEvent.AwardBadge(20L, AnswerServiceImpl.BADGE_FIRST_ACCEPTED));
         assertThat(events.getAllValues()).anyMatch(AnswerAcceptedEvent.class::isInstance);

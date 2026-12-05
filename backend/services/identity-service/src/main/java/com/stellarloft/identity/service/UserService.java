@@ -2,7 +2,11 @@ package com.stellarloft.identity.service;
 
 import com.stellarloft.common.api.BizException;
 import com.stellarloft.common.api.ErrorCode;
+import com.stellarloft.identity.api.MailUserProfile;
 import com.stellarloft.identity.api.UserPunishmentSnapshot;
+import com.stellarloft.identity.api.UserProfileSyncedEvent;
+import com.stellarloft.identity.api.UserSearchItem;
+import com.stellarloft.identity.api.UserSearchPage;
 import com.stellarloft.identity.api.AdminReputationAdjustResponse;
 import com.stellarloft.identity.api.AdminUserItem;
 import com.stellarloft.identity.api.UserFacade;
@@ -10,6 +14,7 @@ import com.stellarloft.identity.entity.User;
 import org.springframework.util.StringUtils;
 
 import java.util.Collection;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
@@ -92,6 +97,34 @@ public interface UserService extends UserFacade {
      * 调用方按「缺失 = 作者已注销」处理；不校验 status，与 {@link #roleOf(Long)} 口径一致。
      */
     Map<Long, String> rolesOf(Collection<Long> userIds);
+
+    /**
+     * 邮件域用户目录（mail-service 专用）：一次性返回发信所需的 username / email / nickname。
+     *
+     * <p>只过滤逻辑删除，<b>不</b>过滤 status —— 封禁 / 禁言用户仍需接收账号安全邮件
+     * （封禁期间无法登录看站内信）。已注销 / 不存在统一抛 20004，由调用方转为
+     * {@code Optional.empty()} 并走 {@code SKIPPED(USER_NOT_FOUND)}。
+     *
+     * @throws com.stellarloft.common.api.BizException 20004 用户不存在或已注销
+     */
+    MailUserProfile mailProfile(Long userId);
+
+    /**
+     * 用户搜索（content-service 迁入）：identity 是用户数据的所有者，
+     * 搜索不得由内容域跨库直查。
+     *
+     * @param patterns      LIKE 模式列表（逐词 AND、词内 username/nickname OR），由内容域归一化后传入
+     * @param excludeUserIds 双向拉黑过滤（可为空）
+     */
+    UserSearchPage searchUsers(List<String> patterns, String q, String prefix, String sort,
+                               int offset, int limit, List<Long> excludeUserIds);
+
+    /** 搜索联想（用户名 / 昵称），返回条数由 {@code limit} 限制 */
+    List<UserSearchItem> suggestUsers(String q, String prefix, String pattern, int limit,
+                                      List<Long> excludeUserIds);
+
+    /** 投影全量回填游标（运维接口用）：按 id 升序导出未注销用户 */
+    List<UserProfileSyncedEvent> projectionPage(long afterId, int limit);
 
     static void requireVerifiedEmail(User user) {
         if (user == null || !StringUtils.hasText(user.getEmail()) || user.getEmailVerifiedAt() == null) {

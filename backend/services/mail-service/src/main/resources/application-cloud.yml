@@ -2,14 +2,14 @@
 #
 # 本文件刻意不保留任何默认地址：仓库内不出现测试机公网 IP、默认数据库账号，也不内置关闭 TLS 的连接参数。
 # 部署时必须由环境变量显式注入（缺失即启动失败，属预期的 fail-fast，避免误连到别人的库）。
-# 必需变量：STELLAR_DB_URL、STELLAR_DB_USERNAME、REDIS_HOST、NACOS_ADDR；
+# 必需变量：STELLAR_MAIL_DB_URL（本服务独占库 stellar_mail）、STELLAR_DB_USERNAME、REDIS_HOST、NACOS_ADDR；
 # 密码可用 STELLAR_DB_PASSWORD / REDIS_PASSWORD / NACOS_PASSWORD 分别覆盖，或统一注入 MiddlewarePassword。
 # 生产使用 SPRING_PROFILES_ACTIVE=cloud；dev,cloud 仅用于本地联调，
 # 密钥守卫仍按生产口径校验（JWT / Internal / TOTP 必须显式配置）。
 spring:
   datasource:
     # 连接串（含 useSSL / serverTimezone 等参数）全部由部署环境提供，仓库内不写死
-    url: ${STELLAR_DB_URL}
+    url: ${STELLAR_MAIL_DB_URL}
     username: ${STELLAR_DB_USERNAME}
     password: "${STELLAR_DB_PASSWORD:${MiddlewarePassword:}}"
   data:

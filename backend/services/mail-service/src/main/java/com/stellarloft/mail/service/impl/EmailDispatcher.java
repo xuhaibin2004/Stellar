@@ -7,7 +7,7 @@ import com.stellarloft.mail.domain.service.MailErrors;
 import com.stellarloft.mail.domain.service.MailTransport;
 import com.stellarloft.mail.entity.EmailOutbox;
 import com.stellarloft.mail.map.EmailOutboxMapper;
-import com.stellarloft.mail.map.MailUserDirectoryMapper;
+import com.stellarloft.mail.client.IdentityMailUserClient;
 import com.stellarloft.mail.service.EmailPreferenceService;
 import com.stellarloft.mail.service.EmailSuppressionService;
 import com.stellarloft.mail.support.MailMetrics;
@@ -47,7 +47,7 @@ public class EmailDispatcher {
     static final int CLEANUP_MAX_BATCHES = 20;
 
     private final EmailOutboxMapper outboxMapper;
-    private final MailUserDirectoryMapper userDirectoryMapper;
+    private final IdentityMailUserClient userDirectory;
     private final EmailPreferenceService preferenceService;
     private final EmailSuppressionService suppressionService;
     private final MailTransport transport;
@@ -57,12 +57,12 @@ public class EmailDispatcher {
     private final Map<Long, Claim> activeClaims = new ConcurrentHashMap<>();
     private final ScheduledExecutorService leaseRenewer;
 
-    public EmailDispatcher(EmailOutboxMapper outboxMapper, MailUserDirectoryMapper userDirectoryMapper,
+    public EmailDispatcher(EmailOutboxMapper outboxMapper, IdentityMailUserClient userDirectory,
                            EmailPreferenceService preferenceService, EmailSuppressionService suppressionService,
                            MailTransport transport, MailProperties properties,
                            EmailDeliveryFailureHandler failureHandler, Clock clock) {
         this.outboxMapper = outboxMapper;
-        this.userDirectoryMapper = userDirectoryMapper;
+        this.userDirectory = userDirectory;
         this.preferenceService = preferenceService;
         this.suppressionService = suppressionService;
         this.transport = transport;
@@ -108,7 +108,7 @@ public class EmailDispatcher {
             activeClaims.put(id, claim);
             boolean started = false;
             try {
-                if (row.getUserId() != null && userDirectoryMapper.findById(row.getUserId()).isEmpty()) {
+                if (row.getUserId() != null && userDirectory.findById(row.getUserId()).isEmpty()) {
                     skipped += outboxMapper.markSkipped(id, claimToken, SKIP_USER_DELETED, actionNow) > 0 ? 1 : 0;
                     continue;
                 }

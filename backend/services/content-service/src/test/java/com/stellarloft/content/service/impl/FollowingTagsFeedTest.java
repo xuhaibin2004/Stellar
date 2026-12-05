@@ -208,7 +208,7 @@ class FollowingTagsFeedTest {
 
         String sql = capturePostWrapper().getSqlSegment();
         // 四道门 + 板块过滤都不能被关注标签流挤掉
-        assertThat(sql).contains("status =", "board_id =", "NOT EXISTS (SELECT 1 FROM t_user u");
+        assertThat(sql).contains("status =", "board_id =", "NOT EXISTS (SELECT 1 FROM t_content_user_projection u");
     }
 
     @Test

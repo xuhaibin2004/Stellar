@@ -105,6 +105,14 @@ public class User {
     /** 回答数（问答域轮次起真实维护：回答 +1 / 删除回答 -1） */
     private Integer answerCount;
 
+    /**
+     * 被采纳回答数（内容域采纳链路经 Outbox 异步维护：被采纳 +1 / 取消或删除已采纳 -1）。
+     *
+     * <p>采纳榜（{@code LeaderboardMapper.acceptedTop}）只查本列，不再跨库 JOIN
+     * {@code t_answer}——这是 5 库垂直拆分后 identity 域零跨库直查的前提。
+     */
+    private Integer acceptedAnswerCount;
+
     /** 提问数（问答域轮次维护：提问 +1 / 删除问题 -1） */
     private Integer questionCount;
 

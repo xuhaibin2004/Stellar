@@ -64,6 +64,10 @@ public class ContentOutboxHandler implements OutboxHandler {
                 var c = read(payload, UserInteractionSyncEvent.AdjustQuestionCount.class);
                 unwrap(identityCommandFeignApi.adjustQuestionCount(eventId, c.userId(), c.delta()));
             }
+            case "AdjustAcceptedAnswerCount" -> {
+                var c = read(payload, UserInteractionSyncEvent.AdjustAcceptedAnswerCount.class);
+                unwrap(identityCommandFeignApi.adjustAcceptedAnswerCount(eventId, c.userId(), c.delta()));
+            }
             case "AdjustReputation" -> {
                 var c = read(payload, UserInteractionSyncEvent.AdjustReputation.class);
                 unwrap(identityCommandFeignApi.adjustReputation(eventId, c.userId(),

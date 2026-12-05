@@ -6,7 +6,9 @@ import com.stellarloft.common.api.ErrorCode;
 import com.stellarloft.common.outbox.OutboxDispatchException;
 import com.stellarloft.common.outbox.OutboxHandler;
 import com.stellarloft.common.outbox.OutboxMessage;
+import com.stellarloft.identity.api.UserProfileSyncedEvent;
 import com.stellarloft.identity.client.AccountMailFeignApi;
+import com.stellarloft.identity.client.ContentAccountFeignApi;
 import com.stellarloft.identity.client.ModerationAuditFeignApi;
 import com.stellarloft.identity.client.NotificationEventFeignApi;
 import com.stellarloft.identity.client.NotificationStreamFeignApi;
@@ -42,6 +44,7 @@ public class IdentityOutboxHandler implements OutboxHandler {
     private final NotificationStreamFeignApi notificationStreamFeignApi;
     private final ModerationAuditFeignApi moderationAuditFeignApi;
     private final AccountMailFeignApi accountMailFeignApi;
+    private final ContentAccountFeignApi contentAccountFeignApi;
     private final UserService userService;
     private final ObjectMapper objectMapper;
 
@@ -53,6 +56,7 @@ public class IdentityOutboxHandler implements OutboxHandler {
                 case "SSE_DISCONNECT" -> dispatchSseDisconnect(message);
                 case "MODERATION_AUDIT" -> dispatchAudit(message);
                 case "ACCOUNT_NOTICE" -> dispatchAccountNotice(message);
+                case "USER_PROJECTION_SYNC" -> dispatchUserProjection(message);
                 default -> throw OutboxDispatchException.permanent("未知 Outbox topic: " + message.getTopic());
             }
         } catch (FeignException e) {
@@ -80,6 +84,14 @@ public class IdentityOutboxHandler implements OutboxHandler {
     private void dispatchAudit(OutboxMessage message) {
         AuditRecordRequest request = read(message.getPayload(), AuditRecordRequest.class);
         unwrap(moderationAuditFeignApi.recordAudit(message.getEventId(), request));
+    }
+
+    private void dispatchUserProjection(OutboxMessage message) {
+        UserProfileSyncedEvent event = read(message.getPayload(), UserProfileSyncedEvent.class);
+        if (event.userId() == null || event.version() <= 0 || event.status() == null) {
+            throw OutboxDispatchException.permanent("用户投影载荷非法");
+        }
+        unwrap(contentAccountFeignApi.syncUserProjection(message.getEventId(), event));
     }
 
     private void dispatchAccountNotice(OutboxMessage message) {

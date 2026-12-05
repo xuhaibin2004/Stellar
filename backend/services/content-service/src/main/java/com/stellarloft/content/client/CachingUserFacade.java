@@ -6,6 +6,9 @@ import com.stellarloft.identity.api.BlockPair;
 import com.stellarloft.identity.api.ReputationAction;
 import com.stellarloft.identity.api.ReputationLevel;
 import com.stellarloft.identity.api.UserBrief;
+import com.stellarloft.identity.api.UserProfileSyncedEvent;
+import com.stellarloft.identity.api.UserSearchItem;
+import com.stellarloft.identity.api.UserSearchPage;
 
 import java.util.Collection;
 import java.util.List;
@@ -115,6 +118,30 @@ public class CachingUserFacade implements UserFacade {
     @Override
     public void adjustAnswerCount(Long userId, int delta) {
         delegate.adjustAnswerCount(userId, delta);
+        evict(userId);
+    }
+
+    @Override
+    public UserSearchPage searchUsers(List<String> patterns, String q, String prefix, String sort,
+                                      int offset, int limit, Collection<Long> excludeUserIds) {
+        // 搜索不缓存：结果依赖关键词 / 拉黑关系 / 实时投影，命中率低且一致性要求高
+        return delegate.searchUsers(patterns, q, prefix, sort, offset, limit, excludeUserIds);
+    }
+
+    @Override
+    public List<UserSearchItem> suggestUsers(String q, String prefix, String pattern, int limit,
+                                             Collection<Long> excludeUserIds) {
+        return delegate.suggestUsers(q, prefix, pattern, limit, excludeUserIds);
+    }
+
+    @Override
+    public List<UserProfileSyncedEvent> projectionPage(long afterId, int limit) {
+        return delegate.projectionPage(afterId, limit);
+    }
+
+    @Override
+    public void adjustAcceptedAnswerCount(Long userId, int delta) {
+        delegate.adjustAcceptedAnswerCount(userId, delta);
         evict(userId);
     }
 

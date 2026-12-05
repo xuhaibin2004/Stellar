@@ -75,6 +75,13 @@ public interface UserFacade {
     /** 调整回答数（回答 +1 / 删除回答 -1，结果不为负），供问答域调用 */
     void adjustAnswerCount(Long userId, int delta);
 
+    /**
+     * 调整「被采纳回答数」（被采纳 +1 / 切换采纳或删除已采纳回答 -1，结果不为负）。
+     *
+     * <p>采纳榜只读本计数，identity 不再跨库直查 content 域的 {@code t_answer}。
+     */
+    void adjustAcceptedAnswerCount(Long userId, int delta);
+
     /** 调整提问数（提问 +1 / 删除问题 -1，结果不为负），供问答域调用 */
     void adjustQuestionCount(Long userId, int delta);
 

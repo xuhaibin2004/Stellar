@@ -1,9 +1,16 @@
-# 本地开发环境配置（本机中间件 + 过渡期共库 stellarloft）
+# 本地开发环境配置（本机中间件 + 本服务独占 schema）。
+#
+# 垂直拆分 Phase 5 之后，五个服务各连各的库：stellar_content。
+# 本机首次启动时 Flyway 会自动建库建表（连接串带 createDatabaseIfNotExist=true），
+# 生产环境请通过 STELLAR_CONTENT_DB_URL / STELLAR_DB_USERNAME / STELLAR_DB_PASSWORD 覆盖。
 spring:
+  flyway:
+    # MySQL 专属 DDL（FULLTEXT ... WITH PARSER ngram）单独放在一个 location：
+    # H2 不认该语法，而 Flyway 会把一个 location 下的脚本全部执行，
+    # 因此只在本机 / 生产这两条「真 MySQL」的 profile 上追加，测试永远不加载它。
+    locations: classpath:db/migration,classpath:db/migration-mysql
   datasource:
-    # 本机 MySQL 共库 stellarloft；content-service 启动时负责 Flyway 迁移
-    # 生产环境请通过环境变量 STELLAR_DB_URL / STELLAR_DB_USERNAME / STELLAR_DB_PASSWORD 覆盖
-    url: ${STELLAR_DB_URL:jdbc:mysql://127.0.0.1:3306/stellarloft?useUnicode=true&characterEncoding=UTF-8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true&createDatabaseIfNotExist=true}
+    url: ${STELLAR_CONTENT_DB_URL:jdbc:mysql://127.0.0.1:3306/stellar_content?useUnicode=true&characterEncoding=UTF-8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true&createDatabaseIfNotExist=true}
     username: ${STELLAR_DB_USERNAME:root}
     password: "${STELLAR_DB_PASSWORD:123456}"
   data:

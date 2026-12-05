@@ -5,6 +5,7 @@ import com.stellarloft.common.api.ApiResponse;
 import com.stellarloft.common.outbox.OutboxDispatchException;
 import com.stellarloft.common.outbox.OutboxMessage;
 import com.stellarloft.identity.client.AccountMailFeignApi;
+import com.stellarloft.identity.client.ContentAccountFeignApi;
 import com.stellarloft.identity.client.ModerationAuditFeignApi;
 import com.stellarloft.identity.client.NotificationEventFeignApi;
 import com.stellarloft.identity.client.NotificationStreamFeignApi;
@@ -32,10 +33,12 @@ class IdentityOutboxHandlerTest {
     private final NotificationStreamFeignApi notificationStreamFeignApi = mock(NotificationStreamFeignApi.class);
     private final ModerationAuditFeignApi moderationAuditFeignApi = mock(ModerationAuditFeignApi.class);
     private final AccountMailFeignApi mailApi = mock(AccountMailFeignApi.class);
+    private final ContentAccountFeignApi contentAccountFeignApi = mock(ContentAccountFeignApi.class);
     private final UserService userService = mock(UserService.class);
     private final ObjectMapper objectMapper = new ObjectMapper().findAndRegisterModules();
     private final IdentityOutboxHandler handler = new IdentityOutboxHandler(notificationEventFeignApi,
-            notificationStreamFeignApi, moderationAuditFeignApi, mailApi, userService, objectMapper);
+            notificationStreamFeignApi, moderationAuditFeignApi, mailApi, contentAccountFeignApi,
+            userService, objectMapper);
 
     @Test
     void accountNoticeUsesPayloadDedupeKeyWithoutEmailOrLink() throws Exception {

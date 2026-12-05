@@ -45,7 +45,7 @@ import static org.mockito.Mockito.mock;
  * <p>建表 = V2 的 {@code t_tag} 原列集 + 关联表，随后<b>逐字执行 V51 的全部语句</b>
  * （{@code V51_STATEMENTS}）：兼做迁移 DDL 在 H2 上的语法回归。迁移脚本改动时必须同步更新该常量。
  *
- * <p>V51 之后还会直接执行 {@code db/migration/V52__tag_follow.sql}：合并（{@code merge}）在 V52 之后
+ * <p>V51 之后还会直接执行 {@code db/migration-legacy/V52__tag_follow.sql}：合并（{@code merge}）在 V52 之后
  * 要连带迁移关注关系、并把 {@code follower_count} 一起 COUNT 重算，没有这张表本用例会跑不起来。
  * V52 语义本身的回归在 {@link TagFollowMigrationTest}。
  *
@@ -113,7 +113,7 @@ class TagGovernanceMigrationTest {
                 "sa", "");
         createPreV51Schema(dataSource);
         applyV51(dataSource, V51_STATEMENTS);
-        applyMigration(dataSource, "db/migration/V52__tag_follow.sql");
+        applyMigration(dataSource, "db/migration-legacy/V52__tag_follow.sql");
         Environment environment = new Environment("test", new JdbcTransactionFactory(), dataSource);
         MybatisConfiguration configuration = new MybatisConfiguration(environment);
         configuration.setMapUnderscoreToCamelCase(true);
