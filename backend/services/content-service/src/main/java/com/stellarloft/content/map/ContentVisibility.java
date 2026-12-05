@@ -19,17 +19,27 @@ public final class ContentVisibility {
 
     public static final String RESTRICTED_AUTHOR_STATUSES = "'BANNED','DISABLED'";
 
-    /** 作者未被封禁/停用（无表别名） */
-    public static final String ACTIVE_AUTHOR = "NOT EXISTS (SELECT 1 FROM t_user u WHERE u.id = author_id "
-            + "AND u.status IN (" + RESTRICTED_AUTHOR_STATUSES + "))";
+    /**
+     * 投影行「作者不可见」谓词：已注销（{@code deleted = 1}）或封禁/停用。
+     *
+     * <p>刻意把 deleted 与 status 一起判：注销链路虽然会同时把 status 写成 DISABLED 兜底，
+     * 但投影表还可能来自全量回填 / 手工修数 / 未来新增的状态迁移路径，只判 status
+     * 会让 {@code deleted = 1} 的行漏过可见性门（内容仍能被搜到、被推荐）。
+     */
+    private static final String HIDDEN_AUTHOR =
+            "u.deleted = 1 OR u.status IN (" + RESTRICTED_AUTHOR_STATUSES + ")";
+
+    /** 作者可见（无表别名） */
+    public static final String ACTIVE_AUTHOR = "NOT EXISTS (SELECT 1 FROM t_content_user_projection u WHERE u.user_id = author_id "
+            + "AND (" + HIDDEN_AUTHOR + "))";
 
     /** 带表别名的版本：仅用于 FROM 里确实声明了 {@code p} / {@code qn} / {@code a} 别名的联表查询 */
-    public static final String POST_AUTHOR = "NOT EXISTS (SELECT 1 FROM t_user u WHERE u.id = p.author_id "
-            + "AND u.status IN (" + RESTRICTED_AUTHOR_STATUSES + "))";
-    public static final String QUESTION_AUTHOR = "NOT EXISTS (SELECT 1 FROM t_user u WHERE u.id = qn.author_id "
-            + "AND u.status IN (" + RESTRICTED_AUTHOR_STATUSES + "))";
-    public static final String ANSWER_AUTHOR = "NOT EXISTS (SELECT 1 FROM t_user u WHERE u.id = a.author_id "
-            + "AND u.status IN (" + RESTRICTED_AUTHOR_STATUSES + "))";
+    public static final String POST_AUTHOR = "NOT EXISTS (SELECT 1 FROM t_content_user_projection u WHERE u.user_id = p.author_id "
+            + "AND (" + HIDDEN_AUTHOR + "))";
+    public static final String QUESTION_AUTHOR = "NOT EXISTS (SELECT 1 FROM t_content_user_projection u WHERE u.user_id = qn.author_id "
+            + "AND (" + HIDDEN_AUTHOR + "))";
+    public static final String ANSWER_AUTHOR = "NOT EXISTS (SELECT 1 FROM t_content_user_projection u WHERE u.user_id = a.author_id "
+            + "AND (" + HIDDEN_AUTHOR + "))";
 
     private ContentVisibility() {
     }

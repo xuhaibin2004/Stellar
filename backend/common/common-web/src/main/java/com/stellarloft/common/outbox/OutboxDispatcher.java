@@ -29,7 +29,7 @@ public class OutboxDispatcher {
         LocalDateTime now = LocalDateTime.now();
         List<Long> ids;
         try {
-            outboxMapper.recoverStuck(now, now.minusMinutes(properties.getStuckMinutes()));
+            outboxMapper.recoverStuck(producer, now, now.minusMinutes(properties.getStuckMinutes()));
             ids = outboxMapper.selectClaimableIds(producer, now, properties.getBatchSize());
         } catch (DataAccessException e) {
             // 迁移未执行 / 数据库瞬断：不影响业务，下一轮继续尝试

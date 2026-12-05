@@ -172,8 +172,8 @@ class OutboxMapperFenceTest {
         long id = insertPending();
         assertThat(mapper.markSending(id, CLAIM_A, NOW)).isEqualTo(1);
 
-        // A 的租约超时，被扫描任务回收为 PENDING
-        assertThat(mapper.recoverStuck(NOW.plusMinutes(10), NOW.plusMinutes(5))).isEqualTo(1);
+        // A 的租约超时，被扫描任务回收为 PENDING（只回收本 producer 的队列）
+        assertThat(mapper.recoverStuck("content", NOW.plusMinutes(10), NOW.plusMinutes(5))).isEqualTo(1);
         OutboxMessage recovered = mapper.selectById(id);
         assertThat(recovered.getStatus()).isEqualTo("PENDING");
         assertThat(recovered.getClaimId()).isNull();

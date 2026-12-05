@@ -5,6 +5,7 @@ import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.conditions.AbstractWrapper;
 import com.baomidou.mybatisplus.core.conditions.Wrapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.baomidou.mybatisplus.extension.plugins.MybatisPlusInterceptor;
 import com.baomidou.mybatisplus.extension.plugins.inner.PaginationInnerInterceptor;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
@@ -13,6 +14,7 @@ import com.stellarloft.content.domain.service.ReviewPolicy;
 import com.stellarloft.content.domain.service.SensitiveContentGuard;
 import com.stellarloft.content.dto.query.QuestionListQuery;
 import com.stellarloft.content.entity.Answer;
+import com.stellarloft.content.entity.Comment;
 import com.stellarloft.content.entity.Post;
 import com.stellarloft.content.entity.Question;
 import com.stellarloft.content.map.AnswerMapper;
@@ -42,6 +44,8 @@ import org.apache.ibatis.session.SqlSession;
 import org.apache.ibatis.session.SqlSessionFactory;
 import org.apache.ibatis.session.SqlSessionFactoryBuilder;
 import org.apache.ibatis.transaction.jdbc.JdbcTransactionFactory;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.context.ApplicationEventPublisher;
@@ -73,6 +77,19 @@ class ContentListAndFavoriteBlockVisibilityTest {
 
     private static final long VIEWER = 7L;
     private static final long BLOCKED = 99L;
+
+    /**
+     * Wrapper 拼接依赖 MyBatis-Plus 的实体元数据缓存。本类会单独运行（surefire 顺序不保证），
+     * 不能依赖其他测试类提前初始化 Post / Question / Answer / Comment。
+     */
+    @BeforeAll
+    static void initEntityMetadata() {
+        MapperBuilderAssistant assistant = new MapperBuilderAssistant(new MybatisConfiguration(), "");
+        TableInfoHelper.initTableInfo(assistant, Post.class);
+        TableInfoHelper.initTableInfo(assistant, Question.class);
+        TableInfoHelper.initTableInfo(assistant, Answer.class);
+        TableInfoHelper.initTableInfo(assistant, Comment.class);
+    }
 
     @Test
     void postListFiltersBlockedAuthorsAndShortCircuitsAuthorProbe() {
@@ -254,7 +271,8 @@ class ContentListAndFavoriteBlockVisibilityTest {
                 "sa", "");
         createSchema(dataSource);
         for (long userId = 10L; userId <= 14L; userId++) {
-            execute(dataSource, "INSERT INTO t_user (id, status) VALUES (" + userId + ", 'ACTIVE')");
+            execute(dataSource, "INSERT INTO t_content_user_projection (user_id, status, deleted) VALUES ("
+                    + userId + ", 'ACTIVE', 0)");
             execute(dataSource, "INSERT INTO t_post (id, author_id, status, deleted) VALUES ("
                     + (100L + userId) + ", " + userId + ", 'PUBLISHED', 0)");
         }
@@ -308,7 +326,8 @@ class ContentListAndFavoriteBlockVisibilityTest {
     }
 
     private static void createSchema(DataSource dataSource) throws Exception {
-        execute(dataSource, "CREATE TABLE t_user (id BIGINT PRIMARY KEY, status VARCHAR(16) NOT NULL)");
+        execute(dataSource, "CREATE TABLE t_content_user_projection (user_id BIGINT PRIMARY KEY, "
+                + "status VARCHAR(16) NOT NULL, deleted TINYINT NOT NULL DEFAULT 0)");
         execute(dataSource, "CREATE TABLE t_post (id BIGINT PRIMARY KEY, author_id BIGINT NOT NULL, "
                 + "status VARCHAR(16) NOT NULL, deleted INT NOT NULL DEFAULT 0)");
         execute(dataSource, "CREATE TABLE t_post_favorite (id BIGINT PRIMARY KEY, user_id BIGINT NOT NULL, "

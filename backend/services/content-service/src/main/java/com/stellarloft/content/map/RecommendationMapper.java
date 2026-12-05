@@ -47,12 +47,12 @@ public interface RecommendationMapper {
                    p.title, p.summary, p.view_count, p.like_count, p.favorite_count, p.comment_count,
                    p.is_pinned, p.is_featured, p.is_locked, p.published_at, p.created_at
             FROM t_post p
-            LEFT JOIN t_user u ON u.id = p.author_id AND u.deleted = 0
+            LEFT JOIN t_content_user_projection u ON u.user_id = p.author_id
             LEFT JOIN t_board b ON b.id = p.board_id
             WHERE p.deleted = 0 AND p.status = 'PUBLISHED'
               AND p.published_at IS NOT NULL
-              AND NOT EXISTS (SELECT 1 FROM t_user au WHERE au.id = p.author_id
-                  AND au.status IN ('BANNED','DISABLED'))
+              AND NOT EXISTS (SELECT 1 FROM t_content_user_projection au WHERE au.user_id = p.author_id
+                  AND (au.deleted = 1 OR au.status IN ('BANNED','DISABLED')))
               AND p.published_at &gt;= #{since}
               AND p.author_id &lt;&gt; #{viewerId}
             <if test="blockedIds != null and blockedIds.size() > 0">
@@ -150,12 +150,12 @@ public interface RecommendationMapper {
                    p.title, p.summary, p.view_count, p.like_count, p.favorite_count, p.comment_count,
                    p.is_pinned, p.is_featured, p.is_locked, p.published_at, p.created_at
             FROM t_post p
-            LEFT JOIN t_user u ON u.id = p.author_id AND u.deleted = 0
+            LEFT JOIN t_content_user_projection u ON u.user_id = p.author_id
             LEFT JOIN t_board b ON b.id = p.board_id
             WHERE p.deleted = 0 AND p.status = 'PUBLISHED'
               AND p.published_at IS NOT NULL
-              AND NOT EXISTS (SELECT 1 FROM t_user au WHERE au.id = p.author_id
-                  AND au.status IN ('BANNED','DISABLED'))
+              AND NOT EXISTS (SELECT 1 FROM t_content_user_projection au WHERE au.user_id = p.author_id
+                  AND (au.deleted = 1 OR au.status IN ('BANNED','DISABLED')))
               AND p.published_at &gt;= #{since}
               AND p.id &lt;&gt; #{postId}
               <if test="blockedIds != null and blockedIds.size() > 0">
@@ -189,8 +189,8 @@ public interface RecommendationMapper {
 
     /** 相关推荐的源帖（不校验 status：草稿 / 待审 / 驳回 / 隐藏由 Service 统一 404）。 */
     @Select("SELECT id, board_id, status FROM t_post p WHERE id = #{postId} AND deleted = 0 "
-            + "AND NOT EXISTS (SELECT 1 FROM t_user au WHERE au.id = p.author_id "
-            + "AND au.status IN ('BANNED','DISABLED'))")
+            + "AND NOT EXISTS (SELECT 1 FROM t_content_user_projection au WHERE au.user_id = p.author_id "
+            + "AND (au.deleted = 1 OR au.status IN ('BANNED','DISABLED')))")
     RecommendationSourceRow findSourcePost(@Param("postId") Long postId);
 
     /** 源帖的标签 ID 列表。 */

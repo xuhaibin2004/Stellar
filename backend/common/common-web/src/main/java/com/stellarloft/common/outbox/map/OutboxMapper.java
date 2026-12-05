@@ -121,12 +121,22 @@ public interface OutboxMapper {
                   @Param("error") String error,
                   @Param("now") LocalDateTime now);
 
+    /**
+     * 回收崩溃实例遗留的 SENDING 行。
+     *
+     * <p>拆库后每个服务只在自己的 schema 里有一张 {@code t_event_outbox}，本可以不按 producer
+     * 过滤；但加上 producer 条件有两个实际收益：与 {@code selectClaimableIds} 的扫描范围严格一致
+     * （不会回收本实例根本不负责投递的队列），以及未来若某个服务在一个库里放多条 producer 队列时
+     * 不会互相抢租约。
+     */
     @Update("""
             UPDATE t_event_outbox
             SET status = 'PENDING', claim_id = NULL, updated_at = #{now}
-            WHERE status = 'SENDING' AND updated_at < #{cutoff}
+            WHERE producer = #{producer} AND status = 'SENDING' AND updated_at < #{cutoff}
             """)
-    int recoverStuck(@Param("now") LocalDateTime now, @Param("cutoff") LocalDateTime cutoff);
+    int recoverStuck(@Param("producer") String producer,
+                     @Param("now") LocalDateTime now,
+                     @Param("cutoff") LocalDateTime cutoff);
 
     /**
      * 保留期清理：单批最多 {@code limit} 行。

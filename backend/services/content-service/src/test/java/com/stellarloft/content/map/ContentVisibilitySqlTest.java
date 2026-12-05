@@ -23,16 +23,19 @@ class ContentVisibilitySqlTest {
         connection = DriverManager.getConnection(
                 "jdbc:h2:mem:visibility_" + UUID.randomUUID() + ";MODE=MySQL;DB_CLOSE_DELAY=-1");
         try (Statement statement = connection.createStatement()) {
-            statement.execute("CREATE TABLE t_user (id BIGINT PRIMARY KEY, status VARCHAR(32))");
+            statement.execute("CREATE TABLE t_content_user_projection (user_id BIGINT PRIMARY KEY, "
+                    + "status VARCHAR(32), deleted INT NOT NULL DEFAULT 0)");
             statement.execute("CREATE TABLE t_post (id BIGINT PRIMARY KEY, author_id BIGINT, "
                     + "status VARCHAR(32), deleted INT)");
             statement.execute("CREATE TABLE t_question (id BIGINT PRIMARY KEY, author_id BIGINT, "
                     + "status VARCHAR(32), deleted INT)");
             statement.execute("CREATE TABLE t_answer (id BIGINT PRIMARY KEY, question_id BIGINT, "
                     + "author_id BIGINT, status VARCHAR(32), deleted INT)");
-            statement.execute("INSERT INTO t_user VALUES (1,'ACTIVE'),(2,'BANNED'),(3,'DISABLED'),(4,'DELETED')");
+            // 1 正常 / 2 封禁 / 3 停用 / 4 已注销但 status 仍是 ACTIVE（回填或修数留下的脏行）/ 5 已注销
+            statement.execute("INSERT INTO t_content_user_projection VALUES "
+                    + "(1,'ACTIVE',0),(2,'BANNED',0),(3,'DISABLED',0),(4,'ACTIVE',1),(5,'DISABLED',1)");
             statement.execute("INSERT INTO t_post VALUES (11,1,'PUBLISHED',0),(12,2,'PUBLISHED',0),"
-                    + "(13,3,'PUBLISHED',0),(14,4,'PUBLISHED',0)");
+                    + "(13,3,'PUBLISHED',0),(14,4,'PUBLISHED',0),(15,5,'PUBLISHED',0)");
             statement.execute("INSERT INTO t_question VALUES (21,1,'PUBLISHED',0),(22,1,'PENDING',0),"
                     + "(23,2,'PUBLISHED',0),(24,4,'PUBLISHED',0)");
             statement.execute("INSERT INTO t_answer VALUES (31,21,1,'PUBLISHED',0),(32,21,2,'PUBLISHED',0),"
@@ -42,7 +45,7 @@ class ContentVisibilitySqlTest {
     }
 
     @Test
-    void postAndQuestionAuthorMatrixKeepsSelfExceptionAndDeletedAuthorsVisible() throws Exception {
+    void postAndQuestionAuthorMatrixKeepsSelfExceptionAndHidesCancelledAuthors() throws Exception {
         String postSql = sql(PostMapper.class.getDeclaredMethod("selectVisibleById", Long.class, Long.class));
         String questionSql = sql(QuestionMapper.class.getDeclaredMethod("selectVisibleById", Long.class, Long.class));
 
@@ -62,12 +65,15 @@ class ContentVisibilitySqlTest {
         // mapper 必须返回该行，否则作者看不到自己的待审内容。
         assertThat(visible(sqlFor(postSql, questionSql, 22), null)).isTrue();
         assertThat(visible(sqlFor(postSql, questionSql, 22), 1L)).isTrue();
-        // DELETED 作者的既有内容仍可见（注销只删身份，不追溯删除内容）
-        for (long id : new long[]{14, 24}) {
-            assertThat(visible(sqlFor(postSql, questionSql, id), null)).isTrue();
-            assertThat(visible(sqlFor(postSql, questionSql, id), 99L)).isTrue();
-            assertThat(visible(sqlFor(postSql, questionSql, id), 4L)).isTrue();
+        // 14/15/24：作者已注销（deleted = 1）。只判 status 会漏掉「deleted=1 但 status 仍是 ACTIVE」
+        // 的脏行（14），所以两列必须一起判；作者本人仍可见自己的内容（self exception）。
+        for (long id : new long[]{14, 15, 24}) {
+            assertThat(visible(sqlFor(postSql, questionSql, id), null))
+                    .as("注销作者的内容不得对游客可见: id=" + id).isFalse();
+            assertThat(visible(sqlFor(postSql, questionSql, id), 99L))
+                    .as("注销作者的内容不得对旁观者可见: id=" + id).isFalse();
         }
+        assertThat(visible(sqlFor(postSql, questionSql, 14), 4L)).isTrue();
     }
 
     @Test
@@ -77,10 +83,12 @@ class ContentVisibilitySqlTest {
         assertThat(visible(answer(answerSql, 31), null)).isTrue();
         assertThat(visible(answer(answerSql, 32), null)).isFalse();
         assertThat(visible(answer(answerSql, 33), null)).isFalse();
-        assertThat(visible(answer(answerSql, 34), null)).isTrue();
+        // 34 的答案作者已注销：游客不可见，作者本人仍可见（self exception）
+        assertThat(visible(answer(answerSql, 34), null)).isFalse();
         assertThat(visible(answer(answerSql, 35), null)).isFalse();
         assertThat(visible(answer(answerSql, 36), null)).isFalse();
-        assertThat(visible(answer(answerSql, 37), null)).isTrue();
+        // 37 的问题作者已注销：游客不可见，问题作者本人仍可见
+        assertThat(visible(answer(answerSql, 37), null)).isFalse();
 
         assertThat(visible(answer(answerSql, 32), 2L)).isTrue();
         assertThat(visible(answer(answerSql, 33), 3L)).isTrue();
@@ -96,16 +104,16 @@ class ContentVisibilitySqlTest {
         try (Statement statement = connection.createStatement()) {
             statement.execute("CREATE TABLE t_comment (id BIGINT PRIMARY KEY, post_id BIGINT, "
                     + "root_id BIGINT, author_id BIGINT)");
-            // 41 正常作者 / 42 封禁作者 / 43 停用作者 / 44 已注销（DELETED 不在本条件内，另有 deleted 语义）
+            // 41 正常作者 / 42 封禁作者 / 43 停用作者 / 44 已注销（deleted = 1）
             statement.execute("INSERT INTO t_comment VALUES (41,11,NULL,1),(42,11,NULL,2),"
                     + "(43,11,NULL,3),(44,11,NULL,4)");
         }
 
-        assertThat(commentIds(commentQuery(null))).containsExactly(41L, 44L);
+        assertThat(commentIds(commentQuery(null))).containsExactly(41L);
         // 被封禁作者本人仍能看到自己的评论，否则本人视角里评论凭空消失
-        assertThat(commentIds(commentQuery(2L))).containsExactly(41L, 42L, 44L);
-        // 旁观者看不到被封禁/停用作者的评论
-        assertThat(commentIds(commentQuery(99L))).containsExactly(41L, 44L);
+        assertThat(commentIds(commentQuery(2L))).containsExactly(41L, 42L);
+        // 旁观者看不到被封禁/停用/注销作者的评论
+        assertThat(commentIds(commentQuery(99L))).containsExactly(41L);
     }
 
     @Test
@@ -115,8 +123,10 @@ class ContentVisibilitySqlTest {
         ContentVisibility.applyCommentAuthorVisible(wrapper, 2L);
 
         String segment = wrapper.getSqlSegment();
-        assertThat(segment).contains("NOT EXISTS (SELECT 1 FROM t_user u WHERE u.id = author_id")
+        assertThat(segment).contains("NOT EXISTS (SELECT 1 FROM t_content_user_projection u WHERE u.user_id = author_id")
                 .contains("'BANNED','DISABLED'")
+                // 注销（deleted = 1）与封禁/停用必须同时判：只判 status 会漏掉回填留下的脏行
+                .contains("u.deleted = 1")
                 .doesNotContain("author_id = 2");
         // viewerId 必须走 #{} 绑定，不能拼进 SQL 文本
         assertThat(wrapper.getParamNameValuePairs().values()).contains(11L, 2L);
@@ -125,7 +135,8 @@ class ContentVisibilitySqlTest {
 
     /** 用等价的字面量 SQL 验证条件语义（H2 无法解析 MyBatis-Plus 的 #{} 占位符） */
     private String commentQuery(Long viewerId) {
-        String visible = "NOT EXISTS (SELECT 1 FROM t_user u WHERE u.id = author_id AND u.status IN ('BANNED','DISABLED'))";
+        String visible = "NOT EXISTS (SELECT 1 FROM t_content_user_projection u WHERE u.user_id = author_id "
+                + "AND (u.deleted = 1 OR u.status IN ('BANNED','DISABLED')))";
         String authorClause = viewerId == null ? visible : "(" + visible + " OR author_id = " + viewerId + ")";
         return "SELECT id FROM t_comment WHERE post_id = 11 AND root_id IS NULL AND " + authorClause;
     }

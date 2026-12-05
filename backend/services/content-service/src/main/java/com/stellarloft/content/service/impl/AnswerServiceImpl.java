@@ -262,6 +262,9 @@ public class AnswerServiceImpl implements AnswerService {
                 questionMapper.adjustHotScore(question.getId(), -QuestionHotScore.ACCEPT_WEIGHT);
                 syncCommands.add(new UserInteractionSyncEvent.AdjustReputation(
                         answer.getAuthorId(), ReputationAction.ANSWER_ACCEPT_CANCELED, "ANSWER", answerId));
+                // 采纳榜解耦：已采纳回答被删除 → 作者被采纳数 -1
+                syncCommands.add(new UserInteractionSyncEvent.AdjustAcceptedAnswerCount(
+                        answer.getAuthorId(), -1));
             }
 
             // 只有 PUBLISHED / HIDDEN 曾计入：待审/未通过的删除不动任何计数（只删行）
@@ -347,6 +350,9 @@ public class AnswerServiceImpl implements AnswerService {
                     syncCommands.add(new UserInteractionSyncEvent.AdjustReputation(
                             previous.getAuthorId(), ReputationAction.ANSWER_ACCEPT_CANCELED,
                             "ANSWER", previousAcceptedId));
+                    // 采纳榜解耦：旧采纳回答的作者被采纳数 -1（与下一条 +1 成对，同一作者净变化为 0）
+                    syncCommands.add(new UserInteractionSyncEvent.AdjustAcceptedAnswerCount(
+                            previous.getAuthorId(), -1));
                 }
             }
             answerMapper.setAccepted(answerId, 1);
@@ -354,6 +360,10 @@ public class AnswerServiceImpl implements AnswerService {
             questionMapper.update(null, new LambdaUpdateWrapper<Question>()
                     .eq(Question::getId, question.getId())
                     .set(Question::getAcceptedAnswerId, answerId));
+
+            // 采纳榜解耦：新采纳回答的作者被采纳数 +1（identity 只读本地计数，不再跨库 JOIN t_answer）
+            syncCommands.add(new UserInteractionSyncEvent.AdjustAcceptedAnswerCount(
+                    answer.getAuthorId(), 1));
 
             // 声望 +15 与「首次被采纳」徽章在提交后异步同步到 identity-service
             syncCommands.add(new UserInteractionSyncEvent.AdjustReputation(
@@ -521,6 +531,9 @@ public class AnswerServiceImpl implements AnswerService {
                 questionMapper.adjustHotScore(answer.getQuestionId(), -QuestionHotScore.ACCEPT_WEIGHT);
                 syncCommands.add(new UserInteractionSyncEvent.AdjustReputation(
                         answer.getAuthorId(), ReputationAction.ANSWER_ACCEPT_CANCELED, "ANSWER", answerId));
+                // 采纳榜解耦：已采纳回答被管理员删除 → 作者被采纳数 -1
+                syncCommands.add(new UserInteractionSyncEvent.AdjustAcceptedAnswerCount(
+                        answer.getAuthorId(), -1));
             }
 
             cascadeDeleteService.deleteAnswer(answerId);
@@ -737,10 +750,12 @@ public class AnswerServiceImpl implements AnswerService {
     private static void applyPublicAuthorVisibility(QueryWrapper<Answer> wrapper, Long viewerId) {
         String publishedQuestion = "EXISTS (SELECT 1 FROM t_question pq WHERE pq.id = question_id "
                 + "AND pq.deleted = 0 AND pq.status = 'PUBLISHED')";
-        String answerAuthor = "NOT EXISTS (SELECT 1 FROM t_user au WHERE au.id = author_id "
-                + "AND au.status IN ('BANNED','DISABLED'))";
-        String questionAuthor = "NOT EXISTS (SELECT 1 FROM t_question q JOIN t_user qu ON qu.id = q.author_id "
-                + "WHERE q.id = question_id AND q.deleted = 0 AND qu.status IN ('BANNED','DISABLED'))";
+        String answerAuthor = "NOT EXISTS (SELECT 1 FROM t_content_user_projection au WHERE au.user_id = author_id "
+                + "AND (au.deleted = 1 OR au.status IN ('BANNED','DISABLED')))";
+        String questionAuthor = "NOT EXISTS (SELECT 1 FROM t_question q "
+                + "JOIN t_content_user_projection qu ON qu.user_id = q.author_id "
+                + "WHERE q.id = question_id AND q.deleted = 0 "
+                + "AND (qu.deleted = 1 OR qu.status IN ('BANNED','DISABLED')))";
         wrapper.apply(publishedQuestion);
         if (viewerId == null) {
             wrapper.apply(answerAuthor).apply(questionAuthor);

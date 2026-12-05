@@ -452,7 +452,8 @@ Outbox 参数默认值：`dispatch-interval-ms=2000`、`batch-size=50`、`max-at
    `DISABLED` 永不参与自动恢复。
 3. **写事务隔离**：所有可能由 `GET` 触发的解除都走 `@Transactional(REQUIRES_NEW)`，
    绝不在 `stellar-read-pool` 上执行 `UPDATE`。
-4. **门禁兼容**：`common-api` 保持零框架依赖；跨服务只引用 `api` / `event`；迁移只在 content-service。
+4. **门禁兼容**：`common-api` 保持零框架依赖；跨服务只引用 `api` / `event`；5 个服务各自维护自己的
+   Flyway 基线（`db/migration/V1__init_<domain>.sql`），不再由 content-service 代管。
 
 **审计**：`USER_AUTO_UNBAN` / `USER_AUTO_UNMUTE` 写入 `t_moderation_log`，与状态恢复同事务（经 Outbox）。
 操作人是约定虚拟 ID `0`（`SystemOperator.ID`，`t_moderation_log.operator_id` 为 `NOT NULL` 且无外键，
@@ -517,8 +518,9 @@ Outbox 参数默认值：`dispatch-interval-ms=2000`、`batch-size=50`、`max-at
 - **notification 清理范围**：本人参与的私信会话与消息、通知（recipient 或 actor 命中）、通知偏好、摘要设置/摘要头；
   摘要明细按 `digest_id IN (...)` 删除，绝不再把摘要主表 ID 当明细主键。
 - **governance 清理范围**：`t_announcement_read` 公告已读/确认记录，按用户全量删除（幂等）。
-- **mail 清理范围**：邮件偏好、退订令牌、抑制记录与 `t_email_outbox` 全部状态行；`EmailDispatcher` 发信前复查
-  `t_user.deleted=0`，注销后的残留 outbox 会标记 `USER_DELETED` 而不是继续投递。
+- **mail 清理范围**：邮件偏好、退订令牌、抑制记录与 `t_email_outbox` 全部状态行；`EmailDispatcher` 发信前经
+  `GET /internal/users/{userId}/mail-profile` 复查用户仍存活（404 或 `deleted=true` 均视为已注销），
+  注销后的残留 outbox 会标记 `USER_DELETED` 而不是继续投递。
 - **附件**：`t_user_upload` 登记 identity 头像与 content 帖子配图；注销时删除登记文件，并 best-effort 扫描本人帖子
   `content_md` 中的 `/uploads/posts/...` 路径。未登记的历史头像、上传后从未被帖子引用的历史文件可能残留。
 - **保留数据**：`t_report`、`t_moderation_log` 因治理审计保留；`t_login_audit` 按 30 天保留期清理，不随注销立即删除。
@@ -539,32 +541,66 @@ Outbox 参数默认值：`dispatch-interval-ms=2000`、`batch-size=50`、`max-at
 
 | 中间件 | 默认地址（`dev`） | 账号 | 密码配置项 | 覆盖用环境变量 |
 |---|---|---|---|---|
-| MySQL | `127.0.0.1:3306/stellarloft` | `root` | `spring.datasource.password`（默认 `123456`） | `STELLAR_DB_URL` / `STELLAR_DB_USERNAME` / `STELLAR_DB_PASSWORD` |
+| MySQL（5 库） | `127.0.0.1:3306/stellar_{identity,content,governance,notification,mail}` | `root` | `spring.datasource.password`（默认 `123456`） | `STELLAR_<DOMAIN>_DB_URL`（见下表）/ `STELLAR_DB_USERNAME` / `STELLAR_DB_PASSWORD` |
 | Redis | `127.0.0.1:6379`（db 0） | 无 | `spring.data.redis.password`（默认空） | `REDIS_HOST` / `REDIS_PORT` / `REDIS_PASSWORD` / `REDIS_DATABASE` |
 | Nacos | `127.0.0.1:8848` | `nacos` | `spring.cloud.nacos.*.password`（默认空） | `NACOS_ADDR` / `NACOS_USERNAME` / `NACOS_PASSWORD` / `NACOS_IP` |
 
-`cloud` profile 启动前**必须**注入 `STELLAR_DB_URL`、`STELLAR_DB_USERNAME`、`REDIS_HOST`、`NACOS_ADDR`
-（content / identity 还需 `STELLAR_DB_READ_URL` 或回退到 `STELLAR_DB_URL`），以及网关与 5 个业务服务共用的
-`STELLAR_CORS_ALLOWED_ORIGINS`。该 profile 同时通过 `springdoc.api-docs.enabled=false` /
-`springdoc.swagger-ui.enabled=false` 关闭 OpenAPI，安全链在开关关闭时也不再放行 `/v3/api-docs/**`、
-`/swagger-ui/**`，形成「配置 + 安全链」双保险。
+`cloud` profile 启动前**必须**注入本服务自己的 `STELLAR_<DOMAIN>_DB_URL`、共用的 `STELLAR_DB_USERNAME`、
+`REDIS_HOST`、`NACOS_ADDR`（content / identity 还可单独注入 `STELLAR_<DOMAIN>_DB_READ_URL` 指向只读从库，
+不配则读写两池共用同一个库），以及网关与 5 个业务服务共用的 `STELLAR_CORS_ALLOWED_ORIGINS`。
+该 profile 同时通过 `springdoc.api-docs.enabled=false` / `springdoc.swagger-ui.enabled=false` 关闭 OpenAPI，
+安全链在开关关闭时也不再放行 `/v3/api-docs/**`、`/swagger-ui/**`，形成「配置 + 安全链」双保险。
 
-过渡期 5 个服务统一共享 `stellarloft` 库，表结构由 `content-service` 的 Flyway（V1–V53）统一迁移（其余 4 个服务关闭 `flyway.enabled`），JDBC URL 带 `createDatabaseIfNotExist=true`。各服务已排除 `UserDetailsServiceAutoConfiguration` 避免生成临时密码警告，并屏蔽常见 TUN 虚拟网卡（`Mihomo` / `utun.*` / `tun.*`）干扰 Nacos 选址。V34 新增 `t_event_outbox` / `t_event_inbox`，并给 `t_moderation_log` 增加 `status` / `error` 与状态索引。V40 把 `t_email_outbox.user_id` 放宽为可空：注册验证码在账号创建前发出，没有用户行。V41 给 `t_user.muted_until` 加索引（`idx_user_muted_until`），支撑每分钟的到期禁言扫描。V42 给 `t_user_block` 增加 `(blocked_id, blocker_id)` 覆盖索引与 `(blocker_id, created_at, id)` 分页索引（替换旧 `idx_blocked`）。V43 更新 `t_user_block` 表注释，明确单向记录、双向全局阻断社交写互动与登录态读隔离。V51 引入标签治理：`t_tag` 增 `is_active` / `description` / `updated_at` 与 `idx_tag_active_hot`，并新建别名表 `t_tag_alias`（见下节）。V52 引入标签关注：`t_tag` 增 `follower_count`，并新建关注关系表 `t_tag_follow`（见「标签关注（V52）」）。V53 引入动态敏感词词库：新建 `t_sensitive_word`（归一化列唯一键）与单行版本表 `t_sensitive_word_meta`（见「动态敏感词词库（V53）」）。
+### 独立 Schema（垂直拆分 Phase 5 之后）
 
-### 过渡期共库与只读跨域 Mapper 白名单
+每个服务独占一个库，库名与服务一一对应，**不再共享 `stellarloft`**：跨域数据只能走内部 RPC 或本域投影表
+（见「跨域访问：零跨域直查」一节），因此任何一张表如果出现在两个库里，都说明又退回了共库时代。
 
-5 个服务当前共用 `stellarloft` 库，启动类不再声明独立 Schema。为避免共库演变成隐式耦合，跨域表访问只允许以下只读 Mapper：
+| 服务 | 库 | 基线脚本 | 表数 | 连接串变量 |
+|---|---|---|---|---|
+| `identity-service` | `stellar_identity` | `db/migration/V1__init_identity.sql` | 17 | `STELLAR_IDENTITY_DB_URL` |
+| `content-service` | `stellar_content` | `db/migration/V1__init_content.sql` + `db/migration-mysql/V2__search_fulltext.sql` | 26 | `STELLAR_CONTENT_DB_URL` |
+| `governance-service` | `stellar_governance` | `db/migration/V1__init_governance.sql` | 9 | `STELLAR_GOVERNANCE_DB_URL` |
+| `notification-service` | `stellar_notification` | `db/migration/V1__init_notification.sql` | 9 | `STELLAR_NOTIFICATION_DB_URL` |
+| `mail-service` | `stellar_mail` | `db/migration/V1__init_mail.sql` | 4 | `STELLAR_MAIL_DB_URL` |
 
-| Mapper | 所属服务 | 允许跨域读取 | 用途 |
+- **各自迁移**：5 个服务全部开启 `spring.flyway.enabled=true`，各自跑自己那份 `V1__init_<domain>.sql`，
+  写自己的 `flyway_schema_history`。共库时代「只有 content-service 开 Flyway」的约定已作废。
+- **不接受既有库**：`baseline-on-migrate` 保持 `false`。存量单库切换必须先按
+  `docs/migration/vertical_split_data_migration.sql` 的步骤建空库 → 跑基线 → 搬数 → 对账，
+  否则整库会被标记为基线，`V1` 的建表语句被静默跳过。
+- **方言分家**：`FULLTEXT ... WITH PARSER ngram` 是 MySQL 专有语法，单独放在 `db/migration-mysql`，
+  只有 `dev` / `cloud` 两条真 MySQL 的 profile 会追加这个 location；H2 测试永远只加载可移植基线。
+- **三张「多副本」表**：`t_user_upload`（`service` 列区分 identity / content）、`t_event_outbox`
+  （`producer` 列）、`t_event_inbox`（`consumer` 列）拆库后每个服务各持一份，靠判别列分流而非共享物理表。
+- **原 V1–V57 迁移链**已从运行期 classpath 移出，作为测试夹具归档在
+  `services/content-service/src/test/resources/db/migration-legacy/`：Flyway 不会扫描该路径，
+  但标签治理 / 敏感词 / 申诉 / 冻结 / 采纳计数等 6 个「增量 DDL 语义」回归测试仍逐字执行它们。
+- **门禁测试**：每个服务都有 `SchemaBaselineMigrationTest`（在空 H2 里跑本域基线，断言表集合与白名单
+  **完全相等**）与 `SchemaIsolationBoundaryTest`（扫描全部 SQL 注解与 `QueryWrapper`，只允许本域表名）。
+
+
+各服务的基线脚本由原 `content-service` 集中管理的 V1–V57 折叠而来（`ALTER` 全部合并进 `CREATE TABLE`，
+存量回填语句移到 `docs/migration/vertical_split_data_migration.sql`），`dev` 的 JDBC URL 都带
+`createDatabaseIfNotExist=true`，本机首次启动会自动建库建表。各服务已排除 `UserDetailsServiceAutoConfiguration` 避免生成临时密码警告，并屏蔽常见 TUN 虚拟网卡（`Mihomo` / `utun.*` / `tun.*`）干扰 Nacos 选址。以下为基线里对应的历史迁移要点（编号指原共库脚本，仅作溯源）：V34 新增 `t_event_outbox` / `t_event_inbox`，并给 `t_moderation_log` 增加 `status` / `error` 与状态索引。V40 把 `t_email_outbox.user_id` 放宽为可空：注册验证码在账号创建前发出，没有用户行。V41 给 `t_user.muted_until` 加索引（`idx_user_muted_until`），支撑每分钟的到期禁言扫描。V42 给 `t_user_block` 增加 `(blocked_id, blocker_id)` 覆盖索引与 `(blocker_id, created_at, id)` 分页索引（替换旧 `idx_blocked`）。V43 更新 `t_user_block` 表注释，明确单向记录、双向全局阻断社交写互动与登录态读隔离。V51 引入标签治理：`t_tag` 增 `is_active` / `description` / `updated_at` 与 `idx_tag_active_hot`，并新建别名表 `t_tag_alias`（见下节）。V52 引入标签关注：`t_tag` 增 `follower_count`，并新建关注关系表 `t_tag_follow`（见「标签关注（V52）」）。V53 引入动态敏感词词库：新建 `t_sensitive_word`（归一化列唯一键）与单行版本表 `t_sensitive_word_meta`（见「动态敏感词词库（V53）」）。
+
+### 跨域访问：零跨域直查（垂直拆分 Phase 1–4 之后）
+
+同库共连时代的「只读跨域 Mapper 白名单」已经清空：跨域数据不再靠「只读 SELECT」自我约束，
+而是只能通过**内部 RPC** 或**本域投影表**获得。四类替代通道与对应的门禁：
+
+| 原跨域读 | 现状 | 替代机制 | 门禁测试 |
 |---|---|---|---|
-| `StatisticsMapper` | governance | identity / content / mail 多域表 | 运营看板只读聚合（评论三表、互动、浏览日表、邮件 outbox 等） |
-| `SearchMapper` | content | identity `t_user` | 搜索结果的作者昵称 / 头像投影 |
-| `RecommendationMapper` | content | identity `t_user` | 推荐候选作者信息 |
-| `MailUserDirectoryMapper` | mail | identity `t_user` | 发信前读取收件人邮箱 / 昵称 |
+| `StatisticsMapper`（governance 直查 identity / content / mail 共 19 张表） | 已清零 | `GET /internal/statistics/{identity,content,mail}` 三个数据所有者端点；governance 侧只留本域 7 张表 | `StatisticsMapperBoundaryTest` |
+| `SearchMapper` / `RecommendationMapper` / 可见性子句（content 直查 `t_user`） | 已清零 | 本域投影表 `t_content_user_projection`（建表在 content 基线 `V1__init_content.sql`）+ `UserProfileSyncedEvent` Outbox 同步 + `POST /internal/user-projections/sync`（`version` 单调防乱序） | `CrossDomainReadOnlyMapperTest` |
+| 用户搜索本体（content `SearchMapper` 直查 `t_user`） | 已迁出 | `GET /internal/users/search` / `/suggest`（identity 侧执行；content 侧 fail-closed 上抛） | `SearchServiceImplTest` |
+| `MailUserDirectoryMapper`（mail 直查 `t_user`） | 已删除 | `GET /internal/users/{userId}/mail-profile`；404 → `Optional.empty()`（业务上不存在），5xx / 超时 → 可重试异常，绝不静默丢信 | `MailUserDirectoryMapperBoundaryTest` |
+| 采纳榜（identity 直查 content `t_answer`） | 已清零 | `t_user.accepted_answer_count`（建列在 identity 基线 `V1__init_identity.sql`）+ content 采纳链路 `AdjustAcceptedAnswerCount` Outbox 异步增减 | `LeaderboardMapperSqlTest` |
 
-- 只允许 `SELECT`；禁止 `INSERT / UPDATE / DELETE / DDL`；不得返回 email / phone 等 PII（`MailUserDirectoryMapper` 的邮箱仅用于发信，不得出站到 API）。
-- 新增跨域读必须先更新本表并补只读边界测试（`StatisticsMapperBoundaryTest`、`CrossDomainReadOnlyMapperTest`、`MailUserDirectoryMapperBoundaryTest`）。
-- 统计口径：评论总量与趋势合并 `t_comment` / `t_answer_comment` / `t_question_comment`，并排除父内容已删除或未发布的孤儿评论与互动；`bannedUsers` 只统计永久封禁或未到期封禁。
+- 统计口径不变：评论总量与趋势合并 `t_comment` / `t_answer_comment` / `t_question_comment`，
+  并排除父内容已删除或未发布的孤儿评论与互动；`bannedUsers` 只统计永久封禁或未到期封禁。
+- 治理域统计的失败策略是 **fail-closed**：数据所有者不可用时看板报错，绝不下发「全 0 的假看板」。
+- 新增任何跨域数据需求，只允许新增「内部端点 + 契约 Record」，不允许再引入跨域 Mapper。
 
 ### 标签治理：停用与别名（V51）
 
@@ -1084,8 +1120,8 @@ RR 下它一执行就确定了事务快照，随后的普通 SELECT 会沿用同
 个性化推荐流与相关推荐、帖子/问题/回答列表、三类评论区（顶级评论、预览回复、回复分页与
 `replyCount`）以及我的收藏夹均已接入 `UserFacade.listBlockedRelationIds` 过滤。内容列表在
 `authorId` 精确查询命中互黑作者时直接返回空页；评论区在父评论作者被屏蔽时短路返回空页，
-不泄漏孤儿回复。`SearchMapper` / `RecommendationMapper` 不再直连 `t_user_block`，跨域读取仅限
-identity `t_user`。
+不泄漏孤儿回复。`SearchMapper` / `RecommendationMapper` 不再直连 `t_user_block`，作者信息一律读本域
+`t_content_user_projection`（由 identity 的 `USER_PROJECTION_SYNC` 事件同步，注销/封禁/停用即时生效）。
 
 匿名边界保持不变：`viewerId == null` 的游客不查询拉黑关系，公开内容仍按原样可读。
 基础设施已全量落地：`BlockCache`、`UserBlock.MAX_BLOCKED = 500`、`BlockRateLimiter`（30 次/分）、
@@ -1153,10 +1189,10 @@ mvn -B clean verify
 .\mvnw.cmd -B clean verify
 ```
 
-当前结果（编译目标 Java 17，Maven `JAVA_HOME` JDK 21）：13 个 Maven 模块全部构建通过，**1843 个用例全绿**
-（292 个测试类，0 失败 / 0 错误 / 0 跳过；common 323：core 70 / api 48 / web 148 / security 57；
-services 1356：mail 69 / identity 390 / content 463 / governance 249 / notification 185；
-gateway 164）。
+当前结果（编译目标 Java 17，Maven `JAVA_HOME` JDK 21）：13 个 Maven 模块全部构建通过，**2335 个用例全绿**
+（297 个测试类，0 失败 / 0 错误 / 0 跳过；common 389：core 72 / api 60 / web 194 / security 63；
+services 1766：mail 123 / identity 467 / content 556 / governance 410 / notification 210；
+gateway 180）。
 
 ## 跨服务契约
 

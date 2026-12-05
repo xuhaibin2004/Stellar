@@ -6,7 +6,8 @@ import org.springframework.boot.autoconfigure.SpringBootApplication;
 /**
  * 繁星阁 StellarLoft 身份与安全服务启动类（端口 8094）。
  *
- * <p>过渡期 5 个服务共用 {@code stellarloft} 库，本服务关闭 Flyway，由 content-service 统一迁移。
+ * <p>本服务独占 {@code stellar_identity} 库，表结构由本服务自己的 Flyway 基线
+ * （{@code db/migration/V1__init_identity.sql}）维护。
  */
 @SpringBootApplication(scanBasePackages = {"com.stellarloft.identity", "com.stellarloft.common"})
 public class StellarIdentityApplication {

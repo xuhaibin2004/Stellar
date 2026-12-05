@@ -5,11 +5,13 @@ import com.stellarloft.mail.domain.service.MailTransport;
 import com.stellarloft.mail.domain.service.MailTransportException;
 import com.stellarloft.mail.entity.EmailOutbox;
 import com.stellarloft.mail.map.EmailOutboxMapper;
-import com.stellarloft.mail.map.MailUserDirectoryMapper;
+import com.stellarloft.mail.client.IdentityMailUserClient;
+import com.stellarloft.mail.client.MailUserDirectoryUnavailableException;
 import com.stellarloft.mail.map.MailUserView;
 import com.stellarloft.mail.service.EmailPreferenceService;
 import com.stellarloft.mail.service.EmailSuppressionService;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.time.Clock;
@@ -39,7 +41,7 @@ class EmailDispatcherTest {
             Instant.parse("2026-11-26T04:00:00Z"), ZoneId.of("Asia/Shanghai"));
 
     private final EmailOutboxMapper outboxMapper = mock(EmailOutboxMapper.class);
-    private final MailUserDirectoryMapper directoryMapper = mock(MailUserDirectoryMapper.class);
+    private final IdentityMailUserClient directoryMapper = mock(IdentityMailUserClient.class);
     private final EmailPreferenceService preferenceService = mock(EmailPreferenceService.class);
     private final EmailSuppressionService suppressionService = mock(EmailSuppressionService.class);
     private final MailTransport transport = mock(MailTransport.class);
@@ -64,6 +66,25 @@ class EmailDispatcherTest {
         dispatcher.tick(NOW);
 
         verify(outboxMapper).markSkipped(eq(1L), anyString(), eq("USER_DELETED"), eq(NOW));
+        verifyNoInteractions(transport);
+    }
+
+    @Test
+    @DisplayName("目录故障（identity 抖动）走可重试分支，绝不把邮件标成 SKIPPED")
+    void directoryOutageIsRetriedNotSkipped() {
+        EmailOutbox row = outbox();
+        claim(row);
+        MailUserDirectoryUnavailableException error =
+                new MailUserDirectoryUnavailableException(42L, null);
+        doThrow(error).when(directoryMapper).findById(42L);
+        when(failureHandler.handle(eq(row), anyString(), eq(error), eq(false), eq(NOW)))
+                .thenReturn(EmailDeliveryFailureHandler.Result.RETRIED);
+
+        dispatcher.tick(NOW);
+
+        // deliveryStarted=false：还没开始投递，必须走退避重试而不是「结果未知」
+        verify(failureHandler).handle(eq(row), anyString(), eq(error), eq(false), eq(NOW));
+        verify(outboxMapper, never()).markSkipped(any(), anyString(), anyString(), any());
         verifyNoInteractions(transport);
     }
 

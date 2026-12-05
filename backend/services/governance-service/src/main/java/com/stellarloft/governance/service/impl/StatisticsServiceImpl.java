@@ -1,12 +1,16 @@
 package com.stellarloft.governance.service.impl;
 
 import com.fasterxml.jackson.core.type.TypeReference;
-import com.stellarloft.identity.api.ExportStatus;
 import com.stellarloft.common.api.BizException;
 import com.stellarloft.common.api.ErrorCode;
+import com.stellarloft.common.api.stats.ContentStatsSnapshot;
+import com.stellarloft.common.api.stats.DailyCount;
+import com.stellarloft.common.api.stats.IdentityStatsSnapshot;
+import com.stellarloft.common.api.stats.MailStatsSnapshot;
 import com.stellarloft.common.cache.JsonCache;
-import com.stellarloft.mail.api.MailCategoryRef;
-import com.stellarloft.mail.api.MailStatusRef;
+import com.stellarloft.governance.client.StatisticsSnapshotFacade;
+import com.stellarloft.governance.map.StatisticsMapper;
+import com.stellarloft.governance.service.StatisticsService;
 import com.stellarloft.governance.vo.AccountStatsResponse;
 import com.stellarloft.governance.vo.DailyMetricResponse;
 import com.stellarloft.governance.vo.EngagementStatsResponse;
@@ -14,8 +18,10 @@ import com.stellarloft.governance.vo.MailStatsResponse;
 import com.stellarloft.governance.vo.ModerationStatsResponse;
 import com.stellarloft.governance.vo.OverviewResponse;
 import com.stellarloft.governance.vo.QaStatsResponse;
-import com.stellarloft.governance.map.StatisticsMapper;
-import com.stellarloft.governance.service.StatisticsService;
+import com.stellarloft.identity.api.ExportStatus;
+import com.stellarloft.mail.api.MailCategoryRef;
+import com.stellarloft.mail.api.MailStatusRef;
+import jakarta.annotation.PreDestroy;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -29,15 +35,25 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 /**
- * 统计服务实现：只读聚合的 Java 侧组装（连续日期补 0、比率归一、Long → int 收敛）。
+ * 统计服务实现：三域快照的 Java 侧组装（连续日期补 0、比率归一、Long → int 收敛）。
  *
- * <p>新增三个运营看板维度（第二十五轮）：邮件投递 / 账号生命周期 / 互动。
- * 补零纪律：GROUP BY 行转 Map 后必须按枚举常量补零（状态五类 / 类别七类 / 导出四类），前端契约才稳定；
- * null 语义贯通：SQL null → Java null → JSON null（成功率 / 验证率 / 平均尝试次数分母为 0 时不许转 0）。
+ * <p><b>垂直拆分后的数据来源</b>：治理域只查自己的 {@code t_report} / {@code t_moderation_log}；
+ * 用户 / 内容 / 邮件三个维度经 {@link StatisticsSnapshotFacade} 从数据所有者服务取回。
+ * 对外响应契约（{@link OverviewResponse} 等七个 VO）<b>一字未改</b>——前端零改动。
+ *
+ * <p>补零纪律：远端下发的是 GROUP BY 原始行，必须按枚举常量补零（状态五类 / 类别七类 / 导出四类），
+ * 前端契约才稳定；null 语义贯通：SQL null → Java null → JSON null
+ * （成功率 / 验证率 / 平均尝试次数分母为 0 时不许转 0）。
  */
 @Slf4j
 @Service
@@ -53,11 +69,14 @@ public class StatisticsServiceImpl implements StatisticsService {
     /** 与业务一致的时区（按日去重、日期序列都用上海时区） */
     private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
 
+    /** 近 7 天窗口跨度（含今天） */
+    private static final int WINDOW_DAYS = 7;
+
     /*
-     * 缓存策略：运营看板一次打开要打 7 个接口，每个都是全表聚合。
-     * 概览/问答/审核这类「几秒内不会变」的给 1 分钟；趋势要跑 9 条按日聚合给 5 分钟；
+     * 缓存策略：运营看板一次打开要打 7 个接口，每个都要跨服务拉快照 + 全表聚合。
+     * 概览/问答/审核这类「几秒内不会变」的给 1 分钟；趋势要给 5 分钟；
      * 邮件/账号/互动看板同理给 2 分钟。看板本来就是「看一眼大致水位」，
-     * 分钟级陈旧度完全可以接受，而缓存失效后重新聚合也就几百毫秒。
+     * 分钟级陈旧度完全可以接受，而缓存失效后重新聚合也就几百毫秒（不含跨服务往返）。
      */
     private static final String CACHE_KEY_OVERVIEW = "stats:overview";
     private static final Duration CACHE_TTL_OVERVIEW = Duration.ofMinutes(1);
@@ -75,7 +94,34 @@ public class StatisticsServiceImpl implements StatisticsService {
     private static final Duration CACHE_TTL_ENGAGEMENT = Duration.ofMinutes(2);
 
     private final StatisticsMapper statisticsMapper;
+    private final StatisticsSnapshotFacade snapshotFacade;
     private final JsonCache cache;
+
+    /**
+     * 跨服务统计聚合的并发执行器。
+     *
+     * <p>overview / trend 各要打 2–3 个下游，串行时一次看板刷新等于把 3 次 Feign 往返
+     * 的耗时相加（读超时 5s 时最坏 15s）。这些调用是纯 IO 等待，并发能把墙钟时间压到
+     * 单次最长耗时。
+     *
+     * <p>刻意不用 {@code ForkJoinPool.commonPool()}：它的并行度是 CPU 核数 - 1，
+     * 2C 容器里只有 1 个线程，并发会退化回串行，还会污染其他 parallelStream。
+     * 线程数固定 3（最大下游数），队列有界，满了直接拒绝——看板刷新失败好过任务堆积。
+     */
+    private final ExecutorService snapshotExecutor = new ThreadPoolExecutor(
+            3, 3, 60L, TimeUnit.SECONDS,
+            new ArrayBlockingQueue<>(16),
+            runnable -> {
+                Thread thread = new Thread(runnable, "stats-snapshot");
+                thread.setDaemon(true);
+                return thread;
+            },
+            new ThreadPoolExecutor.AbortPolicy());
+
+    @PreDestroy
+    void shutdownSnapshotExecutor() {
+        snapshotExecutor.shutdownNow();
+    }
 
     @Override
     public OverviewResponse overview() {
@@ -83,17 +129,24 @@ public class StatisticsServiceImpl implements StatisticsService {
     }
 
     private OverviewResponse computeOverview() {
-        Map<String, Object> row = statisticsMapper.overview();
+        LocalDate today = LocalDate.now(ZONE);
+        // 两个下游并发拉取：串行时一次看板刷新要等两次 Feign 往返相加
+        CompletableFuture<IdentityStatsSnapshot> identityFuture =
+                CompletableFuture.supplyAsync(() -> snapshotFacade.identity(today, 0), snapshotExecutor);
+        CompletableFuture<ContentStatsSnapshot> contentFuture =
+                CompletableFuture.supplyAsync(() -> snapshotFacade.content(today, 0), snapshotExecutor);
+        IdentityStatsSnapshot identity = join(identityFuture, "identity");
+        ContentStatsSnapshot content = join(contentFuture, "content");
         return new OverviewResponse(
-                toInt(row.get("users")),
-                toInt(row.get("posts")),
-                toInt(row.get("questions")),
-                toInt(row.get("answers")),
-                toInt(row.get("comments")),
-                toInt(row.get("pendingReports")),
-                toInt(row.get("pendingReviews")),
-                toInt(row.get("bannedUsers")),
-                toInt(row.get("mutedUsers")));
+                identity.users().total(),
+                content.totals().posts(),
+                content.totals().questions(),
+                content.totals().answers(),
+                content.totals().comments(),
+                toInt(statisticsMapper.pendingReportCount()),
+                content.totals().pendingReviews(),
+                identity.users().banned(),
+                identity.users().muted());
     }
 
     @Override
@@ -106,18 +159,33 @@ public class StatisticsServiceImpl implements StatisticsService {
     }
 
     private List<DailyMetricResponse> computeTrend(int days) {
-        LocalDate from = LocalDate.now(ZONE).minusDays(days - 1L);
-        Map<LocalDate, Integer> newUsers = groupByDate(statisticsMapper.trendNewUsers(from));
-        Map<LocalDate, Integer> posts = groupByDate(statisticsMapper.trendPosts(from));
-        Map<LocalDate, Integer> questions = groupByDate(statisticsMapper.trendQuestions(from));
-        Map<LocalDate, Integer> answers = groupByDate(statisticsMapper.trendAnswers(from));
-        Map<LocalDate, Integer> comments = groupByDate(statisticsMapper.trendComments(from));
-        Map<LocalDate, Integer> visitors = groupByDate(statisticsMapper.trendVisitors(from));
-        Map<LocalDate, Integer> activeUsers = groupByDate(statisticsMapper.trendActiveUsers(from));
-        Map<LocalDate, Integer> votes = groupByDate(statisticsMapper.trendVotes(from));
-        Map<LocalDate, Integer> emailsSent = groupByDate(statisticsMapper.trendEmailsSent(from));
+        LocalDate today = LocalDate.now(ZONE);
+        LocalDate from = today.minusDays(days - 1L);
 
-        // 缺失日期补 0，返回连续日期序列（覆盖全部九源，新增源某日无数据 → 0，不许缺行）
+        // 三个域传同一个 today / trendDays：各域「近 7 天」与趋势窗口才不会因时钟 / 时区错位。
+        // 并发拉取：3 个下游串行时最坏要等 15s，并发后等于单次最长耗时。
+        CompletableFuture<ContentStatsSnapshot> contentFuture =
+                CompletableFuture.supplyAsync(() -> snapshotFacade.content(today, days), snapshotExecutor);
+        CompletableFuture<IdentityStatsSnapshot> identityFuture =
+                CompletableFuture.supplyAsync(() -> snapshotFacade.identity(today, days), snapshotExecutor);
+        CompletableFuture<MailStatsSnapshot> mailFuture =
+                CompletableFuture.supplyAsync(() -> snapshotFacade.mail(today, days), snapshotExecutor);
+        ContentStatsSnapshot content = join(contentFuture, "content");
+        IdentityStatsSnapshot identity = join(identityFuture, "identity");
+        MailStatsSnapshot mail = join(mailFuture, "mail");
+
+        ContentStatsSnapshot.Trend trend = content.trend();
+        Map<LocalDate, Integer> newUsers = groupByDate(identity.newUsersTrend());
+        Map<LocalDate, Integer> posts = groupByDate(trend.posts());
+        Map<LocalDate, Integer> questions = groupByDate(trend.questions());
+        Map<LocalDate, Integer> answers = groupByDate(trend.answers());
+        Map<LocalDate, Integer> comments = groupByDate(trend.comments());
+        Map<LocalDate, Integer> visitors = groupByDate(trend.visitors());
+        Map<LocalDate, Integer> activeUsers = groupByDate(trend.activeUsers());
+        Map<LocalDate, Integer> votes = groupByDate(trend.votes());
+        Map<LocalDate, Integer> emailsSent = groupByDate(mail.emailsSentTrend());
+
+        // 缺失日期补 0，返回连续日期序列（覆盖全部九源，某日无数据 → 0，不许缺行）
         List<DailyMetricResponse> result = new ArrayList<>(days);
         for (int offset = 0; offset < days; offset++) {
             LocalDate date = from.plusDays(offset);
@@ -142,11 +210,11 @@ public class StatisticsServiceImpl implements StatisticsService {
     }
 
     private QaStatsResponse computeQa() {
-        Map<String, Object> row = statisticsMapper.qaSummary();
-        int total = toInt(row.get("total"));
-        int answered = toInt(row.get("answered"));
-        int solved = toInt(row.get("solved"));
-        int answerTotal = toInt(row.get("answerTotal"));
+        ContentStatsSnapshot.Qa qa = snapshotFacade.content(LocalDate.now(ZONE), 0).qa();
+        int total = qa.total();
+        int answered = qa.answered();
+        int solved = qa.solved();
+        int answerTotal = qa.answerTotal();
         return new QaStatsResponse(
                 total,
                 answered,
@@ -155,7 +223,7 @@ public class StatisticsServiceImpl implements StatisticsService {
                 rate(answered, total),
                 rate(solved, total),
                 average(answerTotal, total),
-                statisticsMapper.avgFirstAnswerMinutes());
+                qa.avgFirstAnswerMinutes());
     }
 
     @Override
@@ -165,19 +233,21 @@ public class StatisticsServiceImpl implements StatisticsService {
     }
 
     private ModerationStatsResponse computeModeration() {
+        LocalDate today = LocalDate.now(ZONE);
         Map<String, Integer> distribution = statisticsMapper.reportDistribution().stream()
                 .collect(Collectors.toMap(
                         row -> String.valueOf(row.get("status")),
                         row -> toInt(row.get("c"))));
         long total = distribution.values().stream().mapToLong(Integer::longValue).sum();
+        IdentityStatsSnapshot.Users users = snapshotFacade.identity(today, 0).users();
         return new ModerationStatsResponse(
                 (int) total,
                 distribution.getOrDefault("PENDING", 0),
                 distribution.getOrDefault("ACCEPTED", 0),
                 distribution.getOrDefault("REJECTED", 0),
-                toInt(statisticsMapper.actionsSince(LocalDate.now(ZONE).minusDays(6L))),
-                toInt(statisticsMapper.activeBans()),
-                toInt(statisticsMapper.activeMutes()));
+                toInt(statisticsMapper.actionsSince(today.minusDays(WINDOW_DAYS - 1L))),
+                users.banned(),
+                users.muted());
     }
 
     @Override
@@ -186,21 +256,19 @@ public class StatisticsServiceImpl implements StatisticsService {
     }
 
     private MailStatsResponse computeMailStats() {
-        LocalDate from = LocalDate.now(ZONE).minusDays(6L);
-        Map<String, Object> window = statisticsMapper.outboxWindow7d(from);
-        int sentLast7d = toInt(window.get("sent"));
-        int failedLast7d = toInt(window.get("failed"));
-        int skippedLast7d = toInt(window.get("skipped"));
+        MailStatsSnapshot mail = snapshotFacade.mail(LocalDate.now(ZONE), 0);
+        int sentLast7d = mail.sentLast7d();
+        int failedLast7d = mail.failedLast7d();
         return new MailStatsResponse(
-                statusCounts(),
+                statusCounts(mail.outboxStatusCounts()),
                 sentLast7d,
                 failedLast7d,
-                skippedLast7d,
+                mail.skippedLast7d(),
                 rateOrNull(sentLast7d, sentLast7d + failedLast7d),
-                toInt(statisticsMapper.hardBounceCount()),
-                toInt(statisticsMapper.suppressionCount()),
-                statisticsMapper.avgAttemptsSent(),
-                categoryCounts());
+                mail.hardBounce(),
+                mail.suppression(),
+                mail.avgAttemptsSent(),
+                categoryCounts(mail.outboxCategoryCounts()));
     }
 
     @Override
@@ -209,21 +277,20 @@ public class StatisticsServiceImpl implements StatisticsService {
     }
 
     private AccountStatsResponse computeAccountStats() {
-        LocalDate from = LocalDate.now(ZONE).minusDays(6L);
-        Map<String, Object> users = statisticsMapper.userLifecycleCounts();
-        int usersTotal = toInt(users.get("usersTotal"));
-        Map<String, Integer> exportsByStatus = exportStatusCounts();
-        int exportsTotal = exportsByStatus.values().stream().mapToInt(Integer::intValue).sum();
+        IdentityStatsSnapshot identity = snapshotFacade.identity(LocalDate.now(ZONE), 0);
+        IdentityStatsSnapshot.Users users = identity.users();
+        IdentityStatsSnapshot.Lifecycle lifecycle = identity.lifecycle();
+        Map<String, Integer> exportsByStatus = exportStatusCounts(lifecycle.exportStatusCounts());
         return new AccountStatsResponse(
-                usersTotal,
-                toInt(users.get("usersDeleted")),
-                toInt(statisticsMapper.pendingDeletionCount()),
-                exportsTotal,
+                users.total(),
+                users.deleted(),
+                lifecycle.pendingDeletions(),
+                lifecycle.exportsTotal(),
                 exportsByStatus,
-                toInt(statisticsMapper.exportWindow7d(from)),
-                toInt(users.get("twoFactorEnabled")),
-                toInt(users.get("emailVerified")),
-                rateOrNull(toInt(users.get("emailVerified")), usersTotal));
+                lifecycle.exportsLast7d(),
+                users.twoFactorEnabled(),
+                users.emailVerified(),
+                rateOrNull(users.emailVerified(), users.total()));
     }
 
     @Override
@@ -233,23 +300,22 @@ public class StatisticsServiceImpl implements StatisticsService {
     }
 
     private EngagementStatsResponse computeEngagementStats() {
-        LocalDate from = LocalDate.now(ZONE).minusDays(6L);
-        Map<String, Object> totals = statisticsMapper.engagementTotals();
-        int answerVotes = toInt(totals.get("answerVotes"));
-        int questionCommentVotes = toInt(totals.get("questionCommentVotes"));
-        int postCommentVotes = toInt(totals.get("postCommentVotes"));
-        int answerCommentVotes = toInt(totals.get("answerCommentVotes"));
+        ContentStatsSnapshot.Engagement engagement = snapshotFacade.content(LocalDate.now(ZONE), 0).engagement();
+        int answerVotes = engagement.answerVotes();
+        int questionCommentVotes = engagement.questionCommentVotes();
+        int postCommentVotes = engagement.postCommentVotes();
+        int answerCommentVotes = engagement.answerCommentVotes();
         return new EngagementStatsResponse(
                 answerVotes,
                 questionCommentVotes,
                 postCommentVotes,
                 answerCommentVotes,
                 answerVotes + questionCommentVotes + postCommentVotes + answerCommentVotes,
-                toInt(statisticsMapper.votesWindow7d(from)),
-                toInt(totals.get("likes")),
-                toInt(statisticsMapper.likesWindow7d(from)),
-                toInt(totals.get("favorites")),
-                toInt(statisticsMapper.favoritesWindow7d(from)));
+                engagement.votesLast7d(),
+                engagement.likes(),
+                engagement.likesLast7d(),
+                engagement.favorites(),
+                engagement.favoritesLast7d());
     }
 
     // ===== 内部辅助 =====
@@ -278,50 +344,74 @@ public class StatisticsServiceImpl implements StatisticsService {
     }
 
     /** outbox 五态分布：按 MailStatusRef 常量补零（键小写），未知状态剔除 */
-    private Map<String, Integer> statusCounts() {
+    private Map<String, Integer> statusCounts(Map<String, Integer> raw) {
         Map<String, Integer> counts = zeroFilled(
                 lower(MailStatusRef.PENDING), lower(MailStatusRef.SENDING), lower(MailStatusRef.SENT),
                 lower(MailStatusRef.FAILED), lower(MailStatusRef.SKIPPED));
-        for (Map<String, Object> row : statisticsMapper.outboxStatusCounts()) {
-            String status = lower(String.valueOf(row.get("status")));
+        for (Map.Entry<String, Integer> entry : nullSafe(raw).entrySet()) {
+            String status = lower(entry.getKey());
             if (!counts.containsKey(status)) {
-                log.warn("outbox 未知投递状态，不计入看板: {}", row.get("status"));
+                log.warn("outbox 未知投递状态，不计入看板: {}", entry.getKey());
                 continue;
             }
-            counts.put(status, toInt(row.get("c")));
+            counts.put(status, entry.getValue());
         }
         return counts;
     }
 
     /** 发信结构：按 MailCategoryRef 七枚举名补零（键 = 枚举名大写），parse-null 脏值剔除并 log.warn */
-    private Map<String, Integer> categoryCounts() {
+    private Map<String, Integer> categoryCounts(Map<String, Integer> raw) {
         Map<String, Integer> counts = zeroFilled(Arrays.stream(MailCategoryRef.values())
                 .map(Enum::name).toArray(String[]::new));
-        for (Map<String, Object> row : statisticsMapper.outboxCategoryCounts()) {
-            MailCategoryRef category = MailCategoryRef.parse(String.valueOf(row.get("category")));
+        for (Map.Entry<String, Integer> entry : nullSafe(raw).entrySet()) {
+            MailCategoryRef category = MailCategoryRef.parse(entry.getKey());
             if (category == null) {
-                log.warn("outbox 未知邮件类别，不计入看板: {}", row.get("category"));
+                log.warn("outbox 未知邮件类别，不计入看板: {}", entry.getKey());
                 continue;
             }
-            counts.put(category.name(), toInt(row.get("c")));
+            counts.put(category.name(), entry.getValue());
         }
         return counts;
     }
 
     /** 导出四态分布：按 ExportStatus 常量补零（键小写），未知状态剔除 */
-    private Map<String, Integer> exportStatusCounts() {
+    private Map<String, Integer> exportStatusCounts(Map<String, Integer> raw) {
         Map<String, Integer> counts = zeroFilled(
                 lower(ExportStatus.PENDING), lower(ExportStatus.RUNNING),
                 lower(ExportStatus.COMPLETED), lower(ExportStatus.FAILED));
-        for (Map<String, Object> row : statisticsMapper.exportStatusCounts()) {
-            String status = lower(String.valueOf(row.get("status")));
+        for (Map.Entry<String, Integer> entry : nullSafe(raw).entrySet()) {
+            String status = lower(entry.getKey());
             if (!counts.containsKey(status)) {
-                log.warn("导出任务未知状态，不计入看板: {}", row.get("status"));
+                log.warn("导出任务未知状态，不计入看板: {}", entry.getKey());
                 continue;
             }
-            counts.put(status, toInt(row.get("c")));
+            counts.put(status, entry.getValue());
         }
         return counts;
+    }
+
+    /**
+     * 取并发结果并还原原始异常类型。
+     *
+     * <p>{@code CompletableFuture.join()} 会把下游异常包成 {@link CompletionException}，
+     * 直接抛出去会让上层 {@code FeignStatisticsSnapshotFacade} 的降级判断失效
+     * （它按 {@code FeignException} / {@code BizException} 分支决定报错还是兜底）。
+     */
+    private static <T> T join(CompletableFuture<T> future, String domain) {
+        try {
+            return future.join();
+        } catch (CompletionException e) {
+            Throwable cause = e.getCause() == null ? e : e.getCause();
+            if (cause instanceof RuntimeException runtime) {
+                throw runtime;
+            }
+            throw new IllegalStateException("统计快照聚合失败: domain=" + domain, cause);
+        }
+    }
+
+    /** 远端 Map 理论上不会是 null，但契约不该假设对端实现——空 Map 语义与「全 0 分布」一致 */
+    private static Map<String, Integer> nullSafe(Map<String, Integer> raw) {
+        return raw == null ? Map.of() : raw;
     }
 
     /** 枚举名 → 小写键（状态 / 导出键小写；类别键保持枚举名大写，见 categoryCounts） */
@@ -338,10 +428,17 @@ public class StatisticsServiceImpl implements StatisticsService {
         return counts;
     }
 
-    private static Map<LocalDate, Integer> groupByDate(List<Map<String, Object>> rows) {
-        return rows.stream().collect(Collectors.toMap(
-                row -> LocalDate.parse(String.valueOf(row.get("d"))),
-                row -> toInt(row.get("c"))));
+    /** 远端趋势行 → 日期索引（{@code date} 为 ISO 字符串；空 / null 行直接跳过，不让一条脏数据打断整份看板） */
+    private static Map<LocalDate, Integer> groupByDate(List<DailyCount> rows) {
+        if (rows == null || rows.isEmpty()) {
+            return Map.of();
+        }
+        return rows.stream()
+                .filter(row -> row != null && row.date() != null && !row.date().isBlank())
+                .collect(Collectors.toMap(
+                        row -> LocalDate.parse(row.date()),
+                        DailyCount::count,
+                        Integer::sum));
     }
 
     /** 比率（%）：分母为 0 → 0.0，保留一位小数 */

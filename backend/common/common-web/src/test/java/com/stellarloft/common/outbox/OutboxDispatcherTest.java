@@ -50,7 +50,7 @@ class OutboxDispatcherTest {
 
         assertThat(delivered).isEqualTo(2);
         InOrder order = inOrder(outboxMapper, handler);
-        order.verify(outboxMapper).recoverStuck(any(), any());
+        order.verify(outboxMapper).recoverStuck(eq("content"), any(), any());
         order.verify(outboxMapper).selectClaimableIds(eq("content"), any(), eq(50));
         order.verify(outboxMapper).markSending(eq(1L), anyString(), any());
         order.verify(handler).dispatch(first);

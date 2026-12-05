@@ -14,3 +14,10 @@ target/
 Thumbs.db
 logs/
 *.log
+
+# 本地 AI / 安全扫描工具的会话痕迹：属于个人工作目录，不进版本库
+.codeartsdoer/
+.codex-tasks/
+.security/
+.workbuddy/
+.zcode/

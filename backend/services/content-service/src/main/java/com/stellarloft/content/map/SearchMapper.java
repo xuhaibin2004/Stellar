@@ -141,8 +141,8 @@ public interface SearchMapper {
             SELECT COUNT(*)
             FROM t_post p
             WHERE p.deleted = 0 AND p.status = 'PUBLISHED'
-              AND NOT EXISTS (SELECT 1 FROM t_user au WHERE au.id = p.author_id
-                  AND au.status IN ('BANNED','DISABLED'))
+              AND NOT EXISTS (SELECT 1 FROM t_content_user_projection au WHERE au.user_id = p.author_id
+                  AND (au.deleted = 1 OR au.status IN ('BANNED','DISABLED')))
               <if test="blockedIds != null and blockedIds.size() > 0">
                 AND p.author_id NOT IN
                 <foreach collection="blockedIds" item="blockedId" open="(" separator="," close=")">
@@ -166,7 +166,7 @@ public interface SearchMapper {
             <script>
             SELECT p.id, p.title, p.content_md AS content_excerpt,
                    p.published_at, p.board_id, b.name AS board_name,
-                   u.id AS author_id, u.username AS author_username, u.nickname AS author_nickname,
+                   u.user_id AS author_id, u.username AS author_username, u.nickname AS author_nickname,
                    u.avatar_url AS author_avatar_url, u.role AS author_role,
                    p.view_count, p.like_count, p.comment_count
                    <if test="fulltext">
@@ -176,11 +176,11 @@ public interface SearchMapper {
                    , EXISTS (SELECT 1 FROM t_post_tag th WHERE th.post_id = p.id AND th.tag_id = #{matchedTagId}) AS tag_hit
                    </if>
             FROM t_post p
-            LEFT JOIN t_user u ON u.id = p.author_id AND u.deleted = 0
+            LEFT JOIN t_content_user_projection u ON u.user_id = p.author_id
             LEFT JOIN t_board b ON b.id = p.board_id
             WHERE p.deleted = 0 AND p.status = 'PUBLISHED'
-              AND NOT EXISTS (SELECT 1 FROM t_user au WHERE au.id = p.author_id
-                  AND au.status IN ('BANNED','DISABLED'))
+              AND NOT EXISTS (SELECT 1 FROM t_content_user_projection au WHERE au.user_id = p.author_id
+                  AND (au.deleted = 1 OR au.status IN ('BANNED','DISABLED')))
               <if test="blockedIds != null and blockedIds.size() > 0">
                 AND p.author_id NOT IN
                 <foreach collection="blockedIds" item="blockedId" open="(" separator="," close=")">
@@ -220,8 +220,8 @@ public interface SearchMapper {
             SELECT COUNT(*)
             FROM t_question qn
             WHERE qn.deleted = 0 AND qn.status = 'PUBLISHED'
-              AND NOT EXISTS (SELECT 1 FROM t_user au WHERE au.id = qn.author_id
-                  AND au.status IN ('BANNED','DISABLED'))
+              AND NOT EXISTS (SELECT 1 FROM t_content_user_projection au WHERE au.user_id = qn.author_id
+                  AND (au.deleted = 1 OR au.status IN ('BANNED','DISABLED')))
               <if test="blockedIds != null and blockedIds.size() > 0">
                 AND qn.author_id NOT IN
                 <foreach collection="blockedIds" item="blockedId" open="(" separator="," close=")">
@@ -245,7 +245,7 @@ public interface SearchMapper {
             <script>
             SELECT qn.id, qn.title, qn.content_md AS content_excerpt,
                    qn.created_at, qn.board_id, b.name AS board_name,
-                   u.id AS author_id, u.username AS author_username, u.nickname AS author_nickname,
+                   u.user_id AS author_id, u.username AS author_username, u.nickname AS author_nickname,
                    u.avatar_url AS author_avatar_url, u.role AS author_role,
                    qn.view_count, qn.answer_count, qn.accepted_answer_id
                    <if test="fulltext">
@@ -255,11 +255,11 @@ public interface SearchMapper {
                    , EXISTS (SELECT 1 FROM t_question_tag th WHERE th.question_id = qn.id AND th.tag_id = #{matchedTagId}) AS tag_hit
                    </if>
             FROM t_question qn
-            LEFT JOIN t_user u ON u.id = qn.author_id AND u.deleted = 0
+            LEFT JOIN t_content_user_projection u ON u.user_id = qn.author_id
             LEFT JOIN t_board b ON b.id = qn.board_id
             WHERE qn.deleted = 0 AND qn.status = 'PUBLISHED'
-              AND NOT EXISTS (SELECT 1 FROM t_user au WHERE au.id = qn.author_id
-                  AND au.status IN ('BANNED','DISABLED'))
+              AND NOT EXISTS (SELECT 1 FROM t_content_user_projection au WHERE au.user_id = qn.author_id
+                  AND (au.deleted = 1 OR au.status IN ('BANNED','DISABLED')))
               <if test="blockedIds != null and blockedIds.size() > 0">
                 AND qn.author_id NOT IN
                 <foreach collection="blockedIds" item="blockedId" open="(" separator="," close=")">
@@ -299,10 +299,10 @@ public interface SearchMapper {
             FROM t_answer a
             JOIN t_question qn ON qn.id = a.question_id AND qn.deleted = 0 AND qn.status = 'PUBLISHED'
             WHERE a.deleted = 0 AND a.status = 'PUBLISHED'
-              AND NOT EXISTS (SELECT 1 FROM t_user au WHERE au.id = a.author_id
-                  AND au.status IN ('BANNED','DISABLED'))
-              AND NOT EXISTS (SELECT 1 FROM t_user qu WHERE qu.id = qn.author_id
-                  AND qu.status IN ('BANNED','DISABLED'))
+              AND NOT EXISTS (SELECT 1 FROM t_content_user_projection au WHERE au.user_id = a.author_id
+                  AND (au.deleted = 1 OR au.status IN ('BANNED','DISABLED')))
+              AND NOT EXISTS (SELECT 1 FROM t_content_user_projection qu WHERE qu.user_id = qn.author_id
+                  AND (qu.deleted = 1 OR qu.status IN ('BANNED','DISABLED')))
               <if test="blockedIds != null and blockedIds.size() > 0">
                 AND a.author_id NOT IN
                 <foreach collection="blockedIds" item="blockedId" open="(" separator="," close=")">
@@ -337,19 +337,19 @@ public interface SearchMapper {
             <script>
             SELECT a.id, a.question_id, qn.title AS question_title,
                    a.content_md AS content_excerpt, a.created_at,
-                   u.id AS author_id, u.username AS author_username, u.nickname AS author_nickname,
+                   u.user_id AS author_id, u.username AS author_username, u.nickname AS author_nickname,
                    u.avatar_url AS author_avatar_url, u.role AS author_role
                    <if test="fulltext">
                    , MATCH(a.content_md) AGAINST(#{booleanQuery} IN BOOLEAN MODE) AS score
                    </if>
             FROM t_answer a
             JOIN t_question qn ON qn.id = a.question_id AND qn.deleted = 0 AND qn.status = 'PUBLISHED'
-            LEFT JOIN t_user u ON u.id = a.author_id AND u.deleted = 0
+            LEFT JOIN t_content_user_projection u ON u.user_id = a.author_id
             WHERE a.deleted = 0 AND a.status = 'PUBLISHED'
-              AND NOT EXISTS (SELECT 1 FROM t_user au WHERE au.id = a.author_id
-                  AND au.status IN ('BANNED','DISABLED'))
-              AND NOT EXISTS (SELECT 1 FROM t_user qu WHERE qu.id = qn.author_id
-                  AND qu.status IN ('BANNED','DISABLED'))
+              AND NOT EXISTS (SELECT 1 FROM t_content_user_projection au WHERE au.user_id = a.author_id
+                  AND (au.deleted = 1 OR au.status IN ('BANNED','DISABLED')))
+              AND NOT EXISTS (SELECT 1 FROM t_content_user_projection qu WHERE qu.user_id = qn.author_id
+                  AND (qu.deleted = 1 OR qu.status IN ('BANNED','DISABLED')))
               <if test="blockedIds != null and blockedIds.size() > 0">
                 AND a.author_id NOT IN
                 <foreach collection="blockedIds" item="blockedId" open="(" separator="," close=")">
@@ -439,57 +439,13 @@ public interface SearchMapper {
     List<SearchTagRow> selectTagsByQuestionIds(@Param("questionIds") List<Long> questionIds);
 
     // ---------------------------------------------------------------- 用户
+    //
+    // 用户搜索已迁至 identity-service 的 POST /internal/users/search（JSON Body）：
+    // content 库物理拆出后不再有 t_user，用户搜索由数据所有者提供。
+    // 走 POST 而非 GET：excludeUserIds 可达上千个雪花 ID，GET 会撞 8KB 请求头上限，
+    // 且 @RequestParam List 会被逗号拆分改写 LIKE 语义。
+    // 本 Mapper 只保留内容（帖子 / 问题 / 回答）与标签查询。
 
-    @Select("""
-            <script>
-            SELECT COUNT(*)
-            FROM t_user
-            WHERE deleted = 0 AND status = 'ACTIVE'
-              AND
-              <foreach collection="patterns" item="pattern" separator=" AND ">
-                (username LIKE #{pattern} OR nickname LIKE #{pattern})
-              </foreach>
-            <if test="blockedIds != null and blockedIds.size() > 0">
-              AND id NOT IN
-              <foreach collection="blockedIds" item="blockedId" open="(" separator="," close=")">
-                #{blockedId}
-              </foreach>
-            </if>
-            </script>
-            """)
-    int countUsers(@Param("patterns") List<String> patterns,
-                   @Param("blockedIds") List<Long> blockedIds);
-
-    @Select("""
-            <script>
-            SELECT id, username, nickname, avatar_url, role, bio, created_at
-            FROM t_user
-            WHERE deleted = 0 AND status = 'ACTIVE'
-              AND
-              <foreach collection="patterns" item="pattern" separator=" AND ">
-                (username LIKE #{pattern} OR nickname LIKE #{pattern})
-              </foreach>
-            <if test="blockedIds != null and blockedIds.size() > 0">
-              AND id NOT IN
-              <foreach collection="blockedIds" item="blockedId" open="(" separator="," close=")">
-                #{blockedId}
-              </foreach>
-            </if>
-            <choose>
-              <when test="sort == 'hot'">ORDER BY reputation DESC, id DESC</when>
-              <when test="sort == 'latest'">ORDER BY created_at DESC, id DESC</when>
-              <otherwise>ORDER BY (username = #{q}) DESC, (username LIKE #{prefix}) DESC, reputation DESC, id DESC</otherwise>
-            </choose>
-            LIMIT #{offset}, #{limit}
-            </script>
-            """)
-    List<UserSearchRow> searchUsers(@Param("q") String q,
-                                    @Param("prefix") String prefix,
-                                    @Param("patterns") List<String> patterns,
-                                    @Param("sort") String sort,
-                                    @Param("offset") int offset,
-                                    @Param("limit") int limit,
-                                    @Param("blockedIds") List<Long> blockedIds);
 
     // ---------------------------------------------------------------- 标签（t_tag 没有 deleted 列，有 is_active）
 
@@ -594,33 +550,11 @@ public interface SearchMapper {
 
     @Select("""
             <script>
-            SELECT id, username, nickname, avatar_url, role
-            FROM t_user
-            WHERE deleted = 0 AND status = 'ACTIVE'
-              AND (username LIKE #{pattern} OR nickname LIKE #{pattern})
-            <if test="blockedIds != null and blockedIds.size() > 0">
-              AND id NOT IN
-              <foreach collection="blockedIds" item="blockedId" open="(" separator="," close=")">
-                #{blockedId}
-              </foreach>
-            </if>
-            ORDER BY (username = #{q}) DESC, (username LIKE #{prefix}) DESC, reputation DESC, id DESC
-            LIMIT #{limit}
-            </script>
-            """)
-    List<UserSuggestRow> suggestUsers(@Param("q") String q,
-                                      @Param("prefix") String prefix,
-                                      @Param("pattern") String pattern,
-                                      @Param("limit") int limit,
-                                      @Param("blockedIds") List<Long> blockedIds);
-
-    @Select("""
-            <script>
             SELECT id, title
             FROM t_post p
             WHERE p.deleted = 0 AND p.status = 'PUBLISHED' AND p.title LIKE #{pattern}
-              AND NOT EXISTS (SELECT 1 FROM t_user au WHERE au.id = p.author_id
-                  AND au.status IN ('BANNED','DISABLED'))
+              AND NOT EXISTS (SELECT 1 FROM t_content_user_projection au WHERE au.user_id = p.author_id
+                  AND (au.deleted = 1 OR au.status IN ('BANNED','DISABLED')))
             <if test="blockedIds != null and blockedIds.size() > 0">
               AND p.author_id NOT IN
               <foreach collection="blockedIds" item="blockedId" open="(" separator="," close=")">
@@ -642,8 +576,8 @@ public interface SearchMapper {
             SELECT id, title
             FROM t_question qn
             WHERE qn.deleted = 0 AND qn.status = 'PUBLISHED' AND qn.title LIKE #{pattern}
-              AND NOT EXISTS (SELECT 1 FROM t_user au WHERE au.id = qn.author_id
-                  AND au.status IN ('BANNED','DISABLED'))
+              AND NOT EXISTS (SELECT 1 FROM t_content_user_projection au WHERE au.user_id = qn.author_id
+                  AND (au.deleted = 1 OR au.status IN ('BANNED','DISABLED')))
             <if test="blockedIds != null and blockedIds.size() > 0">
               AND qn.author_id NOT IN
               <foreach collection="blockedIds" item="blockedId" open="(" separator="," close=")">
