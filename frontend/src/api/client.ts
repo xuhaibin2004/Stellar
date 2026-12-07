@@ -401,23 +401,26 @@ export async function request<T>(
 export async function downloadBlob(
   path: string,
   options: {
+    query?: QueryParams;
     skipAuth?: boolean;
     fallbackFilename?: string;
     signal?: AbortSignal;
     _retried?: boolean;
   } = {},
-): Promise<{ blob: Blob; filename: string }> {
+): Promise<{ blob: Blob; filename: string; headers: Headers }> {
   const {
+    query,
     skipAuth = false,
     fallbackFilename = 'download.bin',
     signal,
     _retried = false,
   } = options;
 
+  const url = `${path}${buildQuery(query)}`;
   const requestHeaders = buildRequestHeaders({}, skipAuth);
   const tokenUsed = requestHeaders['Authorization'];
 
-  const response = await fetch(path, {
+  const response = await fetch(url, {
     method: 'GET',
     headers: requestHeaders,
     signal,
@@ -460,7 +463,19 @@ export async function downloadBlob(
     response.headers.get('content-disposition'),
     fallbackFilename,
   );
-  return { blob, filename };
+  return { blob, filename, headers: response.headers };
+}
+
+/** 触发浏览器保存 Blob 文件并自动释放临时 URL。 */
+export function triggerBlobDownload(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
 }
 
 /** GET 快捷方法。 */

@@ -16,6 +16,7 @@ import {
   Settings,
   Shield,
   ShieldBan,
+  ShieldCheck,
   Sparkles,
   Sun,
   Trophy,
@@ -50,6 +51,9 @@ export function Header() {
   const userMenuRef = useRef<HTMLDivElement | null>(null);
 
   const isLoggedIn = Boolean(accessToken);
+  const canAccessAdmin = Boolean(
+    user && (user.role === 'MODERATOR' || user.role === 'ADMIN'),
+  );
 
   useEffect(() => {
     if (!userMenuOpen) return;
@@ -202,6 +206,19 @@ export function Header() {
                 </button>
                 {userMenuOpen && (
                   <div className="absolute top-full right-0 z-30 mt-1.5 w-48 overflow-hidden rounded-xl border border-slate-200 bg-white py-1 shadow-lg dark:border-slate-700 dark:bg-slate-900">
+                    {canAccessAdmin && (
+                      <>
+                        <Link
+                          to="/admin"
+                          onClick={() => setUserMenuOpen(false)}
+                          className="flex items-center gap-2 bg-brand-50/70 px-3 py-2 text-sm font-medium text-brand-700 hover:bg-brand-100/70 dark:bg-brand-950/40 dark:text-brand-300 dark:hover:bg-brand-950/70"
+                        >
+                          <ShieldCheck className="h-4 w-4" />
+                          治理后台
+                        </Link>
+                        <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
+                      </>
+                    )}
                     <Link
                       to={`/users/${user.id}`}
                       onClick={() => setUserMenuOpen(false)}
@@ -384,6 +401,18 @@ export function Header() {
             </NavLink>
             {isLoggedIn && (
               <>
+                {canAccessAdmin && (
+                  <NavLink
+                    to="/admin"
+                    className={navLinkClass}
+                    onClick={() => setMobileMenuOpen(false)}
+                  >
+                    <span className="inline-flex items-center gap-1.5 font-medium text-brand-700 dark:text-brand-300">
+                      <ShieldCheck className="h-4 w-4" />
+                      治理后台
+                    </span>
+                  </NavLink>
+                )}
                 <NavLink
                   to="/notifications"
                   className={navLinkClass}

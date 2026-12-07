@@ -1,4 +1,4 @@
-import { del, downloadBlob, get, post } from './client';
+import { del, downloadBlob, get, post, triggerBlobDownload } from './client';
 import type { OAuthAuthorizeResponse } from '@/types/auth';
 import type {
   AccountDeletionConfirmInfoResponse,
@@ -160,14 +160,7 @@ export async function downloadAccountExport(exportId?: string | null) {
   const { blob, filename } = await downloadBlob('/api/account/export/download', {
     fallbackFilename: fallback,
   });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = filename;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  URL.revokeObjectURL(url);
+  triggerBlobDownload(blob, filename);
   return filename;
 }
 

@@ -4,12 +4,12 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Flag, Lock, MessageSquare, Reply, Trash2 } from 'lucide-react';
 import { createCommentApi, type CommentApi } from '@/api/comment';
 import type { CommentSort, CommentTargetType, CommentView } from '@/types/content';
-import type { ReportTargetType } from '@/types/report';
 import { useAuthStore } from '@/stores/authStore';
 import { VoteControl } from '@/components/content/VoteControl';
 import { Avatar } from '@/components/content/PostCard';
 import { ConfirmDialog } from '@/components/common/ConfirmDialog';
 import { ReportModal } from '@/components/report/ReportModal';
+import { QuickModerationMenu } from '@/components/admin/QuickModerationMenu';
 import { EmptyState } from '@/components/common/EmptyState';
 import { ListSkeleton } from '@/components/common/LoadingSkeleton';
 import { formatRelative } from '@/utils/format';
@@ -79,7 +79,10 @@ function CommentComposer({
   );
 }
 
-const COMMENT_REPORT_TARGET: Record<CommentTargetType, ReportTargetType> = {
+const COMMENT_REPORT_TARGET: Record<
+  CommentTargetType,
+  'COMMENT' | 'QUESTION_COMMENT' | 'ANSWER_COMMENT'
+> = {
   post: 'COMMENT',
   question: 'QUESTION_COMMENT',
   answer: 'ANSWER_COMMENT',
@@ -278,6 +281,14 @@ function CommentItem({
                 删除
               </button>
             )}
+
+            <QuickModerationMenu
+              targetType={COMMENT_REPORT_TARGET[targetType]}
+              targetId={comment.id}
+              authorRole={comment.author.role}
+              compact
+              onCompleted={() => invalidate()}
+            />
           </div>
 
           {/* 回复输入框 */}

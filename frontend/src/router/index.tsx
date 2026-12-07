@@ -1,8 +1,13 @@
 import { createBrowserRouter, Navigate } from 'react-router-dom';
 import { lazy, Suspense, type ReactNode } from 'react';
 import { AppLayout } from '@/components/layout/AppLayout';
-import { AuthGuard, GuestGuard } from './guards';
-import { ComingSoonPlaceholder } from '@/components/common/ComingSoonPlaceholder';
+import { AdminLayout } from '@/components/admin/AdminLayout';
+import {
+  AdminIndexRedirect,
+  AuthGuard,
+  GuestGuard,
+  RoleGuard,
+} from './guards';
 import { ListSkeleton } from '@/components/common/LoadingSkeleton';
 
 // 页面一律按路由懒加载：首屏只加载当前路由需要的 chunk，显著降低 LCP
@@ -183,6 +188,76 @@ const BanAppealPage = lazy(() =>
     default: m.BanAppealPage,
   })),
 );
+const AdminStatisticsPage = lazy(() =>
+  import('@/pages/admin/AdminStatisticsPage').then((m) => ({
+    default: m.AdminStatisticsPage,
+  })),
+);
+const AdminReviewsPage = lazy(() =>
+  import('@/pages/admin/AdminReviewsPage').then((m) => ({
+    default: m.AdminReviewsPage,
+  })),
+);
+const AdminContentPage = lazy(() =>
+  import('@/pages/admin/AdminContentPage').then((m) => ({
+    default: m.AdminContentPage,
+  })),
+);
+const AdminReportsPage = lazy(() =>
+  import('@/pages/admin/AdminReportsPage').then((m) => ({
+    default: m.AdminReportsPage,
+  })),
+);
+const AdminAppealsPage = lazy(() =>
+  import('@/pages/admin/AdminAppealsPage').then((m) => ({
+    default: m.AdminAppealsPage,
+  })),
+);
+const AdminUsersPage = lazy(() =>
+  import('@/pages/admin/AdminUsersPage').then((m) => ({
+    default: m.AdminUsersPage,
+  })),
+);
+const AdminLoginAuditsPage = lazy(() =>
+  import('@/pages/admin/AdminLoginAuditsPage').then((m) => ({
+    default: m.AdminLoginAuditsPage,
+  })),
+);
+const AdminBoardsPage = lazy(() =>
+  import('@/pages/admin/AdminBoardsPage').then((m) => ({
+    default: m.AdminBoardsPage,
+  })),
+);
+const AdminTagsPage = lazy(() =>
+  import('@/pages/admin/AdminTagsPage').then((m) => ({
+    default: m.AdminTagsPage,
+  })),
+);
+const AdminBadgesPage = lazy(() =>
+  import('@/pages/admin/AdminBadgesPage').then((m) => ({
+    default: m.AdminBadgesPage,
+  })),
+);
+const AdminAnnouncementsPage = lazy(() =>
+  import('@/pages/admin/AdminAnnouncementsPage').then((m) => ({
+    default: m.AdminAnnouncementsPage,
+  })),
+);
+const AdminSensitiveWordsPage = lazy(() =>
+  import('@/pages/admin/AdminSensitiveWordsPage').then((m) => ({
+    default: m.AdminSensitiveWordsPage,
+  })),
+);
+const AdminLogsPage = lazy(() =>
+  import('@/pages/admin/AdminLogsPage').then((m) => ({
+    default: m.AdminLogsPage,
+  })),
+);
+const AdminSuppressionsPage = lazy(() =>
+  import('@/pages/admin/AdminSuppressionsPage').then((m) => ({
+    default: m.AdminSuppressionsPage,
+  })),
+);
 const NotFoundPage = lazy(() =>
   import('@/pages/NotFoundPage').then((m) => ({ default: m.NotFoundPage })),
 );
@@ -310,21 +385,59 @@ export const router = createBrowserRouter([
         ],
       },
 
-      // ===== Phase 4 占位落地页 =====
-      {
-        path: '/admin',
-        element: (
-          <ComingSoonPlaceholder
-            title="运营后台"
-            phase="Phase 4"
-            description="治理与运营后台将在第四阶段开放。"
-          />
-        ),
-      },
-
       // 兼容旧路径
       { path: '/post/:id', element: <Navigate to="/posts/:id" replace /> },
       { path: '*', element: lazyPage(<NotFoundPage />) },
+    ],
+  },
+
+  // ===== 管理后台独立布局（MODERATOR + ADMIN） =====
+  {
+    path: '/admin',
+    element: <RoleGuard roles={['MODERATOR', 'ADMIN']} />,
+    children: [
+      {
+        element: <AdminLayout />,
+        children: [
+          { index: true, element: <AdminIndexRedirect /> },
+          { path: 'reviews', element: lazyPage(<AdminReviewsPage />) },
+          { path: 'content', element: lazyPage(<AdminContentPage />) },
+          { path: 'reports', element: lazyPage(<AdminReportsPage />) },
+          { path: 'appeals', element: lazyPage(<AdminAppealsPage />) },
+          { path: 'users', element: lazyPage(<AdminUsersPage />) },
+
+          // ===== 仅 ADMIN 可访问 =====
+          {
+            element: <RoleGuard roles={['ADMIN']} />,
+            children: [
+              {
+                path: 'statistics',
+                element: lazyPage(<AdminStatisticsPage />),
+              },
+              {
+                path: 'login-audits',
+                element: lazyPage(<AdminLoginAuditsPage />),
+              },
+              { path: 'boards', element: lazyPage(<AdminBoardsPage />) },
+              { path: 'tags', element: lazyPage(<AdminTagsPage />) },
+              { path: 'badges', element: lazyPage(<AdminBadgesPage />) },
+              {
+                path: 'announcements',
+                element: lazyPage(<AdminAnnouncementsPage />),
+              },
+              {
+                path: 'sensitive-words',
+                element: lazyPage(<AdminSensitiveWordsPage />),
+              },
+              { path: 'logs', element: lazyPage(<AdminLogsPage />) },
+              {
+                path: 'suppressions',
+                element: lazyPage(<AdminSuppressionsPage />),
+              },
+            ],
+          },
+        ],
+      },
     ],
   },
 ]);

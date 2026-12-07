@@ -37,6 +37,7 @@ import { Avatar } from '@/components/content/PostCard';
 import { ConfirmDialog } from '@/components/common/ConfirmDialog';
 import { ReportModal } from '@/components/report/ReportModal';
 import { CreateAppealModal } from '@/components/appeal/CreateAppealModal';
+import { QuickModerationMenu } from '@/components/admin/QuickModerationMenu';
 import { DetailSkeleton, ErrorState, ListSkeleton } from '@/components/common/LoadingSkeleton';
 import { EmptyState } from '@/components/common/EmptyState';
 import { Pagination } from '@/components/content/Pagination';
@@ -256,37 +257,48 @@ function AnswerItem({
           </button>
         )}
 
-        {isLoggedIn && !isAuthor && (
-          <button
-            type="button"
-            onClick={() => setReportOpen(true)}
-            className="ml-auto inline-flex items-center gap-1 text-sm text-slate-400 hover:text-rose-600"
-          >
-            <Flag className="h-4 w-4" />
-            举报
-          </button>
-        )}
-
-        {isAuthor && !editing && (
-          <div className="ml-auto flex items-center gap-2">
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          {isLoggedIn && !isAuthor && (
             <button
               type="button"
-              onClick={() => setEditing(true)}
-              className="inline-flex items-center gap-1 text-sm text-slate-500 hover:text-slate-800 dark:text-slate-400"
-            >
-              <Edit className="h-4 w-4" />
-              编辑
-            </button>
-            <button
-              type="button"
-              onClick={() => setDeleteOpen(true)}
+              onClick={() => setReportOpen(true)}
               className="inline-flex items-center gap-1 text-sm text-slate-400 hover:text-rose-600"
             >
-              <Trash2 className="h-4 w-4" />
-              删除
+              <Flag className="h-4 w-4" />
+              举报
             </button>
-          </div>
-        )}
+          )}
+
+          <QuickModerationMenu
+            targetType="ANSWER"
+            targetId={answer.id}
+            authorRole={answer.author.role}
+            isHidden={answer.status === 'HIDDEN'}
+            compact
+            onCompleted={() => invalidate()}
+          />
+
+          {isAuthor && !editing && (
+            <>
+              <button
+                type="button"
+                onClick={() => setEditing(true)}
+                className="inline-flex items-center gap-1 text-sm text-slate-500 hover:text-slate-800 dark:text-slate-400"
+              >
+                <Edit className="h-4 w-4" />
+                编辑
+              </button>
+              <button
+                type="button"
+                onClick={() => setDeleteOpen(true)}
+                className="inline-flex items-center gap-1 text-sm text-slate-400 hover:text-rose-600"
+              >
+                <Trash2 className="h-4 w-4" />
+                删除
+              </button>
+            </>
+          )}
+        </div>
       </div>
 
       {/* 回答评论区 */}
@@ -523,37 +535,8 @@ export function QuestionDetailPage() {
           <MarkdownViewer content={question.contentMarkdown} />
         </div>
 
-        {isAuthor && (
-          <div className="mt-6 flex flex-wrap justify-end gap-2 border-t border-slate-100 pt-4 dark:border-slate-800">
-            {question.status === 'REJECTED' && (
-              <button
-                type="button"
-                onClick={() => setAppealQuestionOpen(true)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-rose-300 bg-rose-50 px-3 py-1.5 text-sm font-medium text-rose-700 hover:bg-rose-100 dark:border-rose-800 dark:bg-rose-950/30 dark:text-rose-300"
-              >
-                <Scale className="h-4 w-4" />
-                去申诉
-              </button>
-            )}
-            <Link
-              to={`/questions/${question.id}/edit`}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-sm text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
-            >
-              <Edit className="h-4 w-4" />
-              编辑
-            </Link>
-            <button
-              type="button"
-              onClick={() => setDeleteOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-sm text-rose-600 hover:bg-rose-50 dark:border-slate-700 dark:hover:bg-rose-950/40"
-            >
-              <Trash2 className="h-4 w-4" />
-              删除
-            </button>
-          </div>
-        )}
-        {!isAuthor && isLoggedIn && (
-          <div className="mt-6 flex justify-end border-t border-slate-100 pt-4 dark:border-slate-800">
+        <div className="mt-6 flex flex-wrap justify-end gap-2 border-t border-slate-100 pt-4 dark:border-slate-800">
+          {!isAuthor && isLoggedIn && (
             <button
               type="button"
               onClick={() => setReportQuestionOpen(true)}
@@ -562,8 +545,55 @@ export function QuestionDetailPage() {
               <Flag className="h-4 w-4" />
               举报问题
             </button>
-          </div>
-        )}
+          )}
+          <QuickModerationMenu
+            targetType="QUESTION"
+            targetId={question.id}
+            authorRole={question.author.role}
+            isPinned={question.isPinned}
+            isFeatured={question.isFeatured}
+            isLocked={question.isLocked}
+            isHidden={question.status === 'HIDDEN'}
+            onCompleted={(action) => {
+              if (action === 'DELETE' || action === 'HIDE') {
+                navigate('/questions', { replace: true });
+                return;
+              }
+              void queryClient.invalidateQueries({
+                queryKey: ['question', id],
+              });
+            }}
+          />
+          {isAuthor && (
+            <>
+              {question.status === 'REJECTED' && (
+                <button
+                  type="button"
+                  onClick={() => setAppealQuestionOpen(true)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-rose-300 bg-rose-50 px-3 py-1.5 text-sm font-medium text-rose-700 hover:bg-rose-100 dark:border-rose-800 dark:bg-rose-950/30 dark:text-rose-300"
+                >
+                  <Scale className="h-4 w-4" />
+                  去申诉
+                </button>
+              )}
+              <Link
+                to={`/questions/${question.id}/edit`}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-sm text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+              >
+                <Edit className="h-4 w-4" />
+                编辑
+              </Link>
+              <button
+                type="button"
+                onClick={() => setDeleteOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-sm text-rose-600 hover:bg-rose-50 dark:border-slate-700 dark:hover:bg-rose-950/40"
+              >
+                <Trash2 className="h-4 w-4" />
+                删除
+              </button>
+            </>
+          )}
+        </div>
       </article>
 
       {/* 问题评论区 */}

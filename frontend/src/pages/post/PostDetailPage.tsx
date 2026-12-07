@@ -34,6 +34,7 @@ import { Avatar } from '@/components/content/PostCard';
 import { ConfirmDialog } from '@/components/common/ConfirmDialog';
 import { ReportModal } from '@/components/report/ReportModal';
 import { CreateAppealModal } from '@/components/appeal/CreateAppealModal';
+import { QuickModerationMenu } from '@/components/admin/QuickModerationMenu';
 import { DetailSkeleton, ErrorState } from '@/components/common/LoadingSkeleton';
 import { useAuthStore } from '@/stores/authStore';
 import { formatDateTime, isDifferentTime } from '@/utils/format';
@@ -340,36 +341,55 @@ export function PostDetailPage() {
               {post.commentCount}
             </span>
 
-            {isLoggedIn && !isAuthor && (
-              <button
-                type="button"
-                onClick={() => setReportOpen(true)}
-                className="ml-auto inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-sm text-slate-600 hover:bg-slate-50 hover:text-rose-600 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
-              >
-                <Flag className="h-4 w-4" />
-                举报
-              </button>
-            )}
-
-            {isAuthor && (
-              <div className="ml-auto flex items-center gap-2">
-                <Link
-                  to={`/posts/${post.id}/edit`}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-sm text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
-                >
-                  <Edit className="h-4 w-4" />
-                  编辑
-                </Link>
+            <div className="ml-auto flex flex-wrap items-center gap-2">
+              {isLoggedIn && !isAuthor && (
                 <button
                   type="button"
-                  onClick={() => setDeleteOpen(true)}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-sm text-rose-600 hover:bg-rose-50 dark:border-slate-700 dark:hover:bg-rose-950/40"
+                  onClick={() => setReportOpen(true)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-sm text-slate-600 hover:bg-slate-50 hover:text-rose-600 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
                 >
-                  <Trash2 className="h-4 w-4" />
-                  删除
+                  <Flag className="h-4 w-4" />
+                  举报
                 </button>
-              </div>
-            )}
+              )}
+
+              <QuickModerationMenu
+                targetType="POST"
+                targetId={post.id}
+                authorRole={post.author.role}
+                isPinned={post.isPinned}
+                isFeatured={post.isFeatured}
+                isLocked={post.isLocked}
+                isHidden={post.status === 'HIDDEN'}
+                onCompleted={(action) => {
+                  if (action === 'DELETE' || action === 'HIDE') {
+                    navigate('/', { replace: true });
+                    return;
+                  }
+                  invalidate();
+                }}
+              />
+
+              {isAuthor && (
+                <>
+                  <Link
+                    to={`/posts/${post.id}/edit`}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-sm text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                  >
+                    <Edit className="h-4 w-4" />
+                    编辑
+                  </Link>
+                  <button
+                    type="button"
+                    onClick={() => setDeleteOpen(true)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-sm text-rose-600 hover:bg-rose-50 dark:border-slate-700 dark:hover:bg-rose-950/40"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                    删除
+                  </button>
+                </>
+              )}
+            </div>
           </div>
         </article>
 

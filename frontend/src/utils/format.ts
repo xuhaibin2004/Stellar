@@ -63,3 +63,18 @@ export function isDifferentTime(
   if (!a || !b) return false;
   return new Date(a).getTime() !== new Date(b).getTime();
 }
+
+/** 将 datetime-local 值补全为秒精度 ISO-8601 字符串（适配 Spring LocalDateTime 解析）。 */
+export function toIsoSecondPrecision(localDt: string): string | undefined {
+  if (!localDt) return undefined;
+  return localDt.length === 16 ? `${localDt}:00` : localDt;
+}
+
+/** 将后端 ISO-8601 时间转换为 HTML datetime-local 控件所需的本地 YYYY-MM-DDTHH:mm。 */
+export function toLocalDateTimeInput(iso?: string | null): string {
+  if (!iso) return '';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
