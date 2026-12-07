@@ -6,9 +6,11 @@ import {
   CheckCircle2,
   Edit,
   Eye,
+  Flag,
   Lock,
   MessageSquare,
   Pin,
+  Scale,
   Star,
   Trash2,
 } from 'lucide-react';
@@ -33,6 +35,8 @@ import { TagBadge } from '@/components/content/TagBadge';
 import { StatusBadge } from '@/components/content/StatusBadge';
 import { Avatar } from '@/components/content/PostCard';
 import { ConfirmDialog } from '@/components/common/ConfirmDialog';
+import { ReportModal } from '@/components/report/ReportModal';
+import { CreateAppealModal } from '@/components/appeal/CreateAppealModal';
 import { DetailSkeleton, ErrorState, ListSkeleton } from '@/components/common/LoadingSkeleton';
 import { EmptyState } from '@/components/common/EmptyState';
 import { Pagination } from '@/components/content/Pagination';
@@ -67,6 +71,7 @@ function AnswerItem({
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(answer.contentMarkdown);
   const [deleteOpen, setDeleteOpen] = useState(false);
+  const [reportOpen, setReportOpen] = useState(false);
   const [commentsOpen, setCommentsOpen] = useState(Boolean(focusCommentId));
 
   const invalidate = () => {
@@ -251,6 +256,17 @@ function AnswerItem({
           </button>
         )}
 
+        {isLoggedIn && !isAuthor && (
+          <button
+            type="button"
+            onClick={() => setReportOpen(true)}
+            className="ml-auto inline-flex items-center gap-1 text-sm text-slate-400 hover:text-rose-600"
+          >
+            <Flag className="h-4 w-4" />
+            举报
+          </button>
+        )}
+
         {isAuthor && !editing && (
           <div className="ml-auto flex items-center gap-2">
             <button
@@ -295,6 +311,14 @@ function AnswerItem({
         onConfirm={() => remove.mutate()}
         onCancel={() => setDeleteOpen(false)}
       />
+
+      <ReportModal
+        open={reportOpen}
+        targetType="ANSWER"
+        targetId={answer.id}
+        targetLabel={answer.contentMarkdown.slice(0, 80)}
+        onClose={() => setReportOpen(false)}
+      />
     </article>
   );
 }
@@ -312,6 +336,8 @@ export function QuestionDetailPage() {
   const [page, setPage] = useState(1);
   const [answerDraft, setAnswerDraft] = useState('');
   const [deleteOpen, setDeleteOpen] = useState(false);
+  const [reportQuestionOpen, setReportQuestionOpen] = useState(false);
+  const [appealQuestionOpen, setAppealQuestionOpen] = useState(false);
   const [highlightAnswerId, setHighlightAnswerId] = useState<string | null>(null);
 
   const questionCommentId = searchParams.get('questionComment');
@@ -498,7 +524,17 @@ export function QuestionDetailPage() {
         </div>
 
         {isAuthor && (
-          <div className="mt-6 flex justify-end gap-2 border-t border-slate-100 pt-4 dark:border-slate-800">
+          <div className="mt-6 flex flex-wrap justify-end gap-2 border-t border-slate-100 pt-4 dark:border-slate-800">
+            {question.status === 'REJECTED' && (
+              <button
+                type="button"
+                onClick={() => setAppealQuestionOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-rose-300 bg-rose-50 px-3 py-1.5 text-sm font-medium text-rose-700 hover:bg-rose-100 dark:border-rose-800 dark:bg-rose-950/30 dark:text-rose-300"
+              >
+                <Scale className="h-4 w-4" />
+                去申诉
+              </button>
+            )}
             <Link
               to={`/questions/${question.id}/edit`}
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-sm text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
@@ -513,6 +549,18 @@ export function QuestionDetailPage() {
             >
               <Trash2 className="h-4 w-4" />
               删除
+            </button>
+          </div>
+        )}
+        {!isAuthor && isLoggedIn && (
+          <div className="mt-6 flex justify-end border-t border-slate-100 pt-4 dark:border-slate-800">
+            <button
+              type="button"
+              onClick={() => setReportQuestionOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-sm text-slate-600 hover:bg-slate-50 hover:text-rose-600 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+            >
+              <Flag className="h-4 w-4" />
+              举报问题
             </button>
           </div>
         )}
@@ -635,6 +683,24 @@ export function QuestionDetailPage() {
         loading={remove.isPending}
         onConfirm={() => remove.mutate()}
         onCancel={() => setDeleteOpen(false)}
+      />
+
+      <ReportModal
+        open={reportQuestionOpen}
+        targetType="QUESTION"
+        targetId={question.id}
+        targetLabel={question.title}
+        onClose={() => setReportQuestionOpen(false)}
+      />
+
+      <CreateAppealModal
+        open={appealQuestionOpen}
+        initialValues={{
+          appealType: 'CONTENT_REJECT',
+          targetType: 'QUESTION',
+          targetId: question.id,
+        }}
+        onClose={() => setAppealQuestionOpen(false)}
       />
     </div>
   );

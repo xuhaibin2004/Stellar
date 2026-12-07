@@ -1,13 +1,17 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Bookmark, FileText, HelpCircle, Send, Star, Trash2 } from 'lucide-react';
+import { Bookmark, FileText, HelpCircle, Scale, Send, Star, Trash2 } from 'lucide-react';
 import { deletePost, listMyPosts, publishPost, unfavoritePost } from '@/api/post';
 import { deleteQuestion, listMyQuestions } from '@/api/question';
 import { listMyFavorites } from '@/api/user';
 import { PostCard } from '@/components/content/PostCard';
 import { QuestionCard } from '@/components/content/QuestionCard';
 import { ConfirmDialog } from '@/components/common/ConfirmDialog';
+import {
+  CreateAppealModal,
+  type CreateAppealInitialValues,
+} from '@/components/appeal/CreateAppealModal';
 import { ListSkeleton } from '@/components/common/LoadingSkeleton';
 import { EmptyState } from '@/components/common/EmptyState';
 import { Pagination } from '@/components/content/Pagination';
@@ -43,6 +47,8 @@ export function MyContentPage() {
     kind: 'post' | 'question';
     id: string;
   } | null>(null);
+  const [appealTarget, setAppealTarget] =
+    useState<CreateAppealInitialValues | null>(null);
 
   const posts = useQuery({
     queryKey: ['my-posts', postStatus, page],
@@ -215,6 +221,22 @@ export function MyContentPage() {
                 >
                   {post.status === 'REJECTED' ? '修改后重新发布' : '编辑'}
                 </Link>
+                {post.status === 'REJECTED' && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setAppealTarget({
+                        appealType: 'CONTENT_REJECT',
+                        targetType: 'POST',
+                        targetId: post.id,
+                      })
+                    }
+                    className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-3 py-1 text-sm font-medium text-rose-700 hover:bg-rose-100 dark:border-rose-900/50 dark:bg-rose-950/30 dark:text-rose-300"
+                  >
+                    <Scale className="h-3.5 w-3.5" />
+                    去申诉
+                  </button>
+                )}
                 {post.status === 'DRAFT' && (
                   <button
                     type="button"
@@ -259,6 +281,22 @@ export function MyContentPage() {
                 >
                   编辑
                 </Link>
+                {question.status === 'REJECTED' && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setAppealTarget({
+                        appealType: 'CONTENT_REJECT',
+                        targetType: 'QUESTION',
+                        targetId: question.id,
+                      })
+                    }
+                    className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-3 py-1 text-sm font-medium text-rose-700 hover:bg-rose-100 dark:border-rose-900/50 dark:bg-rose-950/30 dark:text-rose-300"
+                  >
+                    <Scale className="h-3.5 w-3.5" />
+                    去申诉
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() =>
@@ -321,6 +359,12 @@ export function MyContentPage() {
         loading={remove.isPending}
         onConfirm={() => remove.mutate()}
         onCancel={() => setPendingDelete(null)}
+      />
+
+      <CreateAppealModal
+        open={Boolean(appealTarget)}
+        initialValues={appealTarget ?? undefined}
+        onClose={() => setAppealTarget(null)}
       />
     </div>
   );

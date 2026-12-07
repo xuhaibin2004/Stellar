@@ -5,10 +5,12 @@ import {
   AlertTriangle,
   Edit,
   Eye,
+  Flag,
   Heart,
   Lock,
   MessageSquare,
   Pin,
+  Scale,
   Send,
   Star,
   Trash2,
@@ -30,6 +32,8 @@ import { TagBadge } from '@/components/content/TagBadge';
 import { StatusBadge } from '@/components/content/StatusBadge';
 import { Avatar } from '@/components/content/PostCard';
 import { ConfirmDialog } from '@/components/common/ConfirmDialog';
+import { ReportModal } from '@/components/report/ReportModal';
+import { CreateAppealModal } from '@/components/appeal/CreateAppealModal';
 import { DetailSkeleton, ErrorState } from '@/components/common/LoadingSkeleton';
 import { useAuthStore } from '@/stores/authStore';
 import { formatDateTime, isDifferentTime } from '@/utils/format';
@@ -44,6 +48,8 @@ export function PostDetailPage() {
   const currentUser = useAuthStore((state) => state.user);
   const isLoggedIn = Boolean(useAuthStore((state) => state.accessToken));
   const [deleteOpen, setDeleteOpen] = useState(false);
+  const [reportOpen, setReportOpen] = useState(false);
+  const [appealOpen, setAppealOpen] = useState(false);
   const [highlightCommentId, setHighlightCommentId] = useState<string | null>(null);
 
   const detail = useQuery({
@@ -179,12 +185,22 @@ export function PostDetailPage() {
                     审核未通过原因：{post.reviewNote ?? '未提供原因'}
                   </span>
                 </p>
-                <Link
-                  to={`/posts/${post.id}/edit`}
-                  className="mt-3 inline-block rounded-lg bg-rose-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-rose-700"
-                >
-                  修改后重新发布
-                </Link>
+                <div className="mt-3 flex flex-wrap items-center gap-2">
+                  <Link
+                    to={`/posts/${post.id}/edit`}
+                    className="inline-block rounded-lg bg-rose-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-rose-700"
+                  >
+                    修改后重新发布
+                  </Link>
+                  <button
+                    type="button"
+                    onClick={() => setAppealOpen(true)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-rose-300 bg-white px-3 py-1.5 text-sm font-medium text-rose-700 hover:bg-rose-50 dark:border-rose-800 dark:bg-slate-900 dark:text-rose-300"
+                  >
+                    <Scale className="h-3.5 w-3.5" />
+                    去申诉
+                  </button>
+                </div>
               </div>
             )}
 
@@ -324,6 +340,17 @@ export function PostDetailPage() {
               {post.commentCount}
             </span>
 
+            {isLoggedIn && !isAuthor && (
+              <button
+                type="button"
+                onClick={() => setReportOpen(true)}
+                className="ml-auto inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-sm text-slate-600 hover:bg-slate-50 hover:text-rose-600 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+              >
+                <Flag className="h-4 w-4" />
+                举报
+              </button>
+            )}
+
             {isAuthor && (
               <div className="ml-auto flex items-center gap-2">
                 <Link
@@ -394,6 +421,24 @@ export function PostDetailPage() {
         loading={remove.isPending}
         onConfirm={() => remove.mutate()}
         onCancel={() => setDeleteOpen(false)}
+      />
+
+      <ReportModal
+        open={reportOpen}
+        targetType="POST"
+        targetId={post.id}
+        targetLabel={post.title}
+        onClose={() => setReportOpen(false)}
+      />
+
+      <CreateAppealModal
+        open={appealOpen}
+        initialValues={{
+          appealType: 'CONTENT_REJECT',
+          targetType: 'POST',
+          targetId: post.id,
+        }}
+        onClose={() => setAppealOpen(false)}
       />
     </div>
   );

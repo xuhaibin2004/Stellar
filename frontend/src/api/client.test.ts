@@ -1,9 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
 import { http, HttpResponse } from 'msw';
 import { server } from '@/test/msw/server';
-import { request, __resetRefreshState } from './client';
+import { request, downloadBlob, __resetRefreshState } from './client';
 import { useAuthStore } from '@/stores/authStore';
 import { ApiError, ErrorCode } from '@/types/api';
+import {
+  __resetMemoryDeviceId,
+  DEVICE_ID_STORAGE_KEY,
+  getOrCreateDeviceId,
+} from '@/utils/deviceId';
 
 /** 写入一个已登录态。 */
 function seedSession(refreshToken = 'seed-refresh-token') {
@@ -372,5 +377,100 @@ describe('api/client — 响应解析', () => {
     // 不得拿已轮换的 refreshToken 再刷一次（会放大令牌重放风险）。
     expect(refreshCallCount).toBe(1);
     expect(results).toHaveLength(3);
+  });
+
+  it('所有业务请求与 refresh 刷新请求均自动携带同一 X-Device-Id 请求头', async () => {
+    window.localStorage.clear();
+    __resetMemoryDeviceId();
+    const expectedDeviceId = getOrCreateDeviceId();
+    expect(window.localStorage.getItem(DEVICE_ID_STORAGE_KEY)).toBe(
+      expectedDeviceId,
+    );
+
+    seedSession();
+
+    const seenHeaders: { endpoint: string; deviceId: string | null }[] = [];
+
+    server.use(
+      http.get('*/api/account/sessions', ({ request: req }) => {
+        seenHeaders.push({
+          endpoint: 'sessions',
+          deviceId: req.headers.get('X-Device-Id'),
+        });
+        if (req.headers.get('Authorization') === 'Bearer expired-access-token') {
+          return unauthorized();
+        }
+        return HttpResponse.json({
+          code: 0,
+          message: 'ok',
+          data: { items: [], total: 0 },
+        });
+      }),
+      http.post('*/api/auth/refresh', ({ request: req }) => {
+        seenHeaders.push({
+          endpoint: 'refresh',
+          deviceId: req.headers.get('X-Device-Id'),
+        });
+        return HttpResponse.json({
+          code: 0,
+          message: 'ok',
+          data: {
+            accessToken: 'fresh-access-token',
+            refreshToken: 'rotated-refresh-token',
+            tokenType: 'Bearer',
+            expiresIn: 1800,
+            user: {
+              id: '1001',
+              username: 'tester',
+              nickname: '测试用户',
+              avatarUrl: null,
+              role: 'USER',
+              techTags: [],
+            },
+            twoFactorRequired: false,
+            challengeToken: null,
+            challengeExpiresIn: 0,
+            usedRecoveryCode: false,
+            recoveryCodesRemaining: null,
+            twoFactorEnrollRequired: false,
+          },
+        });
+      }),
+    );
+
+    await request('/api/account/sessions');
+
+    expect(seenHeaders).toEqual([
+      { endpoint: 'sessions', deviceId: expectedDeviceId },
+      { endpoint: 'refresh', deviceId: expectedDeviceId },
+      { endpoint: 'sessions', deviceId: expectedDeviceId },
+    ]);
+  });
+
+  it('downloadBlob 携带 Authorization 与 X-Device-Id 并解析 Content-Disposition 文件名', async () => {
+    seedSession();
+    let seenAuth: string | null = null;
+    let seenDevice: string | null = null;
+
+    server.use(
+      http.get('*/api/account/export/download', ({ request: req }) => {
+        seenAuth = req.headers.get('Authorization');
+        seenDevice = req.headers.get('X-Device-Id');
+        return new HttpResponse(new Uint8Array([80, 75, 3, 4]), {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/octet-stream',
+            'Content-Disposition':
+              'attachment; filename="stellarloft-export-9001.zip"',
+          },
+        });
+      }),
+    );
+
+    const { blob, filename } = await downloadBlob('/api/account/export/download');
+    expect(seenAuth).toBe('Bearer expired-access-token');
+    expect(seenDevice).toBeTruthy();
+    expect(filename).toBe('stellarloft-export-9001.zip');
+    expect(blob.size).toBe(4);
   });
 });

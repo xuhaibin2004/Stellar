@@ -1,5 +1,6 @@
 import { ApiError, ErrorCode, type ApiResponse } from '@/types/api';
 import { useAuthStore } from '@/stores/authStore';
+import { getOrCreateDeviceId } from '@/utils/deviceId';
 
 /**
  * 请求体类型。
@@ -103,9 +104,15 @@ async function refreshAccessToken(): Promise<string> {
     throw new ApiError(ErrorCode.UNAUTHORIZED, 401, '登录已过期，请重新登录');
   }
 
+  const deviceId = getOrCreateDeviceId();
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (deviceId) {
+    headers['X-Device-Id'] = deviceId;
+  }
+
   const response = await fetch('/api/auth/refresh', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     body: JSON.stringify({ refreshToken }),
   });
 
@@ -202,10 +209,100 @@ function enhanceMessage(error: ApiError): ApiError {
   }
 }
 
+function buildRequestHeaders(
+  headers: Record<string, string>,
+  skipAuth: boolean,
+): Record<string, string> {
+  const requestHeaders: Record<string, string> = { ...headers };
+  const deviceId = getOrCreateDeviceId();
+  if (deviceId && !requestHeaders['X-Device-Id']) {
+    requestHeaders['X-Device-Id'] = deviceId;
+  }
+  if (!skipAuth) {
+    const { accessToken } = useAuthStore.getState();
+    if (accessToken) {
+      requestHeaders['Authorization'] = `Bearer ${accessToken}`;
+    }
+  }
+  return requestHeaders;
+}
+
+async function handleUnauthorizedResponse<T>(
+  path: string,
+  response: Response,
+  tokenUsed: string | undefined,
+  retried: boolean,
+  replay: () => Promise<T>,
+): Promise<{ retried: false } | { retried: true; result: T }> {
+  if (response.status !== 401 || retried || isAuthExempt(path)) {
+    return { retried: false };
+  }
+
+  const { accessToken: currentToken, refreshToken } = useAuthStore.getState();
+
+  // 情形一：请求飞行期间 token 已被其他并发请求刷新 → 直接用新 token 重放，
+  // 不得再发起刷新（否则会用已轮换的 refreshToken 多刷一次，放大重放风险）。
+  if (tokenUsed && currentToken && tokenUsed !== `Bearer ${currentToken}`) {
+    return { retried: true, result: await replay() };
+  }
+
+  // 情形二：token 确实过期且本地有 refreshToken → 单飞刷新后重放
+  if (refreshToken) {
+    const payload = (await safeParseJson(response.clone())) as
+      | ApiResponse<unknown>
+      | undefined;
+    const code = payload?.code;
+
+    // 仅在明确的 UNAUTHORIZED(10003) 时刷新；10002 密码错误 / 10007 验证码错误不刷新
+    if (code === undefined || code === ErrorCode.UNAUTHORIZED) {
+      try {
+        // 传入本次请求实际使用的 token：若 await 读取响应体期间 token 已被并发刷新，
+        // singleFlightRefresh 内部会直接返回新 token，不会再发一次刷新请求。
+        await singleFlightRefresh(tokenUsed);
+        return { retried: true, result: await replay() };
+      } catch (refreshError) {
+        const error =
+          refreshError instanceof ApiError
+            ? refreshError
+            : new ApiError(
+                ErrorCode.UNAUTHORIZED,
+                401,
+                '登录已过期，请重新登录',
+              );
+        hooks.onSessionExpired?.();
+        hooks.onError?.(error);
+        throw error;
+      }
+    }
+  }
+
+  return { retried: false };
+}
+
+function parseContentDispositionFilename(
+  header: string | null,
+  fallback: string,
+): string {
+  if (!header) return fallback;
+  const utf8Match = /filename\*=UTF-8''([^;]+)/i.exec(header);
+  if (utf8Match?.[1]) {
+    try {
+      return decodeURIComponent(utf8Match[1].trim().replace(/^["']|["']$/g, ''));
+    } catch {
+      // 忽略异常编码，回退普通 filename
+    }
+  }
+  const quotedMatch = /filename="([^"]+)"/i.exec(header);
+  if (quotedMatch?.[1]) return quotedMatch[1];
+  const plainMatch = /filename=([^;]+)/i.exec(header);
+  if (plainMatch?.[1]) return plainMatch[1].trim();
+  return fallback;
+}
+
 /**
  * 统一请求入口。
  *
- * - 自动附加 Authorization: Bearer <accessToken>
+ * - 自动附加 Authorization: Bearer <accessToken> 与 X-Device-Id
  * - 401/10003 触发 Single-Flight 刷新并自动重放（每个原请求最多重放 1 次）
  * - 204 No Content 正常解析为 undefined
  * - 非 0 业务码抛 ApiError，10001 挂载 fieldErrors
@@ -227,16 +324,9 @@ export async function request<T>(
   const url = `${path}${buildQuery(query)}`;
   const isFormData = typeof FormData !== 'undefined' && body instanceof FormData;
 
-  const requestHeaders: Record<string, string> = { ...headers };
+  const requestHeaders = buildRequestHeaders(headers, skipAuth);
   if (!isFormData && body !== undefined && body !== null) {
     requestHeaders['Content-Type'] = 'application/json';
-  }
-
-  if (!skipAuth) {
-    const { accessToken } = useAuthStore.getState();
-    if (accessToken) {
-      requestHeaders['Authorization'] = `Bearer ${accessToken}`;
-    }
   }
 
   // 记录本次请求实际使用的 token，用于识别「请求飞行期间 token 已被刷新」的情形
@@ -255,44 +345,15 @@ export async function request<T>(
   });
 
   // 401 且属于令牌过期语义：尝试单飞刷新后重放
-  if (response.status === 401 && !_retried && !isAuthExempt(path)) {
-    const { accessToken: currentToken, refreshToken } = useAuthStore.getState();
-
-    // 情形一：请求飞行期间 token 已被其他并发请求刷新 → 直接用新 token 重放，
-    // 不得再发起刷新（否则会用已轮换的 refreshToken 多刷一次，放大重放风险）。
-    if (tokenUsed && currentToken && tokenUsed !== `Bearer ${currentToken}`) {
-      return request<T>(path, { ...options, _retried: true });
-    }
-
-    // 情形二：token 确实过期且本地有 refreshToken → 单飞刷新后重放
-    if (refreshToken) {
-      const payload = (await safeParseJson(response.clone())) as
-        | ApiResponse<unknown>
-        | undefined;
-      const code = payload?.code;
-
-      // 仅在明确的 UNAUTHORIZED(10003) 时刷新；10002 密码错误 / 10007 验证码错误不刷新
-      if (code === undefined || code === ErrorCode.UNAUTHORIZED) {
-        try {
-          // 传入本次请求实际使用的 token：若 await 读取响应体期间 token 已被并发刷新，
-          // singleFlightRefresh 内部会直接返回新 token，不会再发一次刷新请求。
-          await singleFlightRefresh(tokenUsed);
-          return request<T>(path, { ...options, _retried: true });
-        } catch (refreshError) {
-          const error =
-            refreshError instanceof ApiError
-              ? refreshError
-              : new ApiError(
-                  ErrorCode.UNAUTHORIZED,
-                  401,
-                  '登录已过期，请重新登录',
-                );
-          hooks.onSessionExpired?.();
-          hooks.onError?.(error);
-          throw error;
-        }
-      }
-    }
+  const retryOutcome = await handleUnauthorizedResponse(
+    path,
+    response,
+    tokenUsed,
+    _retried,
+    () => request<T>(path, { ...options, _retried: true }),
+  );
+  if (retryOutcome.retried) {
+    return retryOutcome.result;
   }
 
   const payload = (await safeParseJson(response)) as
@@ -302,11 +363,13 @@ export async function request<T>(
   // 204 / 空体：直接返回 undefined
   if (payload === undefined) {
     if (response.ok) return undefined as T;
-    throw new ApiError(
+    const error = new ApiError(
       response.status,
       response.status,
       response.statusText || '请求失败',
     );
+    hooks.onError?.(error);
+    throw error;
   }
 
   if (!response.ok || payload.code !== ErrorCode.SUCCESS) {
@@ -332,6 +395,72 @@ export async function request<T>(
   }
 
   return payload.data;
+}
+
+/** 二进制下载（携带 Authorization 与 X-Device-Id，并复用 Single-Flight Refresh）。 */
+export async function downloadBlob(
+  path: string,
+  options: {
+    skipAuth?: boolean;
+    fallbackFilename?: string;
+    signal?: AbortSignal;
+    _retried?: boolean;
+  } = {},
+): Promise<{ blob: Blob; filename: string }> {
+  const {
+    skipAuth = false,
+    fallbackFilename = 'download.bin',
+    signal,
+    _retried = false,
+  } = options;
+
+  const requestHeaders = buildRequestHeaders({}, skipAuth);
+  const tokenUsed = requestHeaders['Authorization'];
+
+  const response = await fetch(path, {
+    method: 'GET',
+    headers: requestHeaders,
+    signal,
+  });
+
+  const retryOutcome = await handleUnauthorizedResponse(
+    path,
+    response,
+    tokenUsed,
+    _retried,
+    () => downloadBlob(path, { ...options, _retried: true }),
+  );
+  if (retryOutcome.retried) {
+    return retryOutcome.result;
+  }
+
+  if (!response.ok) {
+    const payload = (await safeParseJson(response)) as
+      | ApiResponse<unknown>
+      | undefined;
+    const error = payload
+      ? enhanceMessage(
+          new ApiError(
+            payload.code ?? response.status,
+            response.status,
+            payload.message || '下载失败',
+          ),
+        )
+      : new ApiError(
+          response.status,
+          response.status,
+          response.statusText || '下载失败',
+        );
+    hooks.onError?.(error);
+    throw error;
+  }
+
+  const blob = await response.blob();
+  const filename = parseContentDispositionFilename(
+    response.headers.get('content-disposition'),
+    fallbackFilename,
+  );
+  return { blob, filename };
 }
 
 /** GET 快捷方法。 */

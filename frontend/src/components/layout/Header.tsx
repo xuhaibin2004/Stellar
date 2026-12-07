@@ -6,11 +6,15 @@ import {
   Bookmark,
   ChevronDown,
   FileText,
+  Flag,
   LogOut,
+  Mail,
   Menu,
   Moon,
   PenSquare,
+  Scale,
   Settings,
+  Shield,
   ShieldBan,
   Sparkles,
   Sun,
@@ -197,7 +201,7 @@ export function Header() {
                   <ChevronDown className="h-3.5 w-3.5" />
                 </button>
                 {userMenuOpen && (
-                  <div className="absolute top-full right-0 z-30 mt-1.5 w-44 overflow-hidden rounded-xl border border-slate-200 bg-white py-1 shadow-lg dark:border-slate-700 dark:bg-slate-900">
+                  <div className="absolute top-full right-0 z-30 mt-1.5 w-48 overflow-hidden rounded-xl border border-slate-200 bg-white py-1 shadow-lg dark:border-slate-700 dark:bg-slate-900">
                     <Link
                       to={`/users/${user.id}`}
                       onClick={() => setUserMenuOpen(false)}
@@ -223,6 +227,14 @@ export function Header() {
                       资料设置
                     </Link>
                     <Link
+                      to="/settings/account"
+                      onClick={() => setUserMenuOpen(false)}
+                      className="flex items-center gap-2 px-3 py-2 text-sm text-slate-700 hover:bg-slate-50 dark:text-slate-200 dark:hover:bg-slate-800"
+                    >
+                      <Shield className="h-4 w-4 text-slate-400" />
+                      账号安全
+                    </Link>
+                    <Link
                       to="/settings/notifications"
                       onClick={() => setUserMenuOpen(false)}
                       className="flex items-center gap-2 px-3 py-2 text-sm text-slate-700 hover:bg-slate-50 dark:text-slate-200 dark:hover:bg-slate-800"
@@ -231,12 +243,37 @@ export function Header() {
                       通知偏好
                     </Link>
                     <Link
+                      to="/settings/email"
+                      onClick={() => setUserMenuOpen(false)}
+                      className="flex items-center gap-2 px-3 py-2 text-sm text-slate-700 hover:bg-slate-50 dark:text-slate-200 dark:hover:bg-slate-800"
+                    >
+                      <Mail className="h-4 w-4 text-slate-400" />
+                      邮件偏好
+                    </Link>
+                    <Link
                       to="/settings/blocks"
                       onClick={() => setUserMenuOpen(false)}
                       className="flex items-center gap-2 px-3 py-2 text-sm text-slate-700 hover:bg-slate-50 dark:text-slate-200 dark:hover:bg-slate-800"
                     >
                       <ShieldBan className="h-4 w-4 text-slate-400" />
                       屏蔽名单
+                    </Link>
+                    <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
+                    <Link
+                      to="/reports/mine"
+                      onClick={() => setUserMenuOpen(false)}
+                      className="flex items-center gap-2 px-3 py-2 text-sm text-slate-700 hover:bg-slate-50 dark:text-slate-200 dark:hover:bg-slate-800"
+                    >
+                      <Flag className="h-4 w-4 text-slate-400" />
+                      我的举报
+                    </Link>
+                    <Link
+                      to="/appeals/mine"
+                      onClick={() => setUserMenuOpen(false)}
+                      className="flex items-center gap-2 px-3 py-2 text-sm text-slate-700 hover:bg-slate-50 dark:text-slate-200 dark:hover:bg-slate-800"
+                    >
+                      <Scale className="h-4 w-4 text-slate-400" />
+                      我的申诉
                     </Link>
                   </div>
                 )}
@@ -393,6 +430,16 @@ export function Header() {
                   </span>
                 </NavLink>
                 <NavLink
+                  to="/settings/account"
+                  className={navLinkClass}
+                  onClick={() => setMobileMenuOpen(false)}
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    <Shield className="h-4 w-4" />
+                    账号安全
+                  </span>
+                </NavLink>
+                <NavLink
                   to="/settings/notifications"
                   className={navLinkClass}
                   onClick={() => setMobileMenuOpen(false)}
@@ -403,6 +450,16 @@ export function Header() {
                   </span>
                 </NavLink>
                 <NavLink
+                  to="/settings/email"
+                  className={navLinkClass}
+                  onClick={() => setMobileMenuOpen(false)}
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    <Mail className="h-4 w-4" />
+                    邮件偏好
+                  </span>
+                </NavLink>
+                <NavLink
                   to="/settings/blocks"
                   className={navLinkClass}
                   onClick={() => setMobileMenuOpen(false)}
@@ -410,6 +467,26 @@ export function Header() {
                   <span className="inline-flex items-center gap-1.5">
                     <ShieldBan className="h-4 w-4" />
                     屏蔽名单
+                  </span>
+                </NavLink>
+                <NavLink
+                  to="/reports/mine"
+                  className={navLinkClass}
+                  onClick={() => setMobileMenuOpen(false)}
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    <Flag className="h-4 w-4" />
+                    我的举报
+                  </span>
+                </NavLink>
+                <NavLink
+                  to="/appeals/mine"
+                  className={navLinkClass}
+                  onClick={() => setMobileMenuOpen(false)}
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    <Scale className="h-4 w-4" />
+                    我的申诉
                   </span>
                 </NavLink>
               </>

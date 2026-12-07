@@ -31,6 +31,7 @@ import { EmptyState } from '@/components/common/EmptyState';
 import { ErrorState, ListSkeleton } from '@/components/common/LoadingSkeleton';
 import { Pagination } from '@/components/content/Pagination';
 import { MessageBubble } from '@/components/message/MessageBubble';
+import { ReportModal } from '@/components/report/ReportModal';
 import { useAuthStore } from '@/stores/authStore';
 import { useRealtimeStore } from '@/stores/realtimeStore';
 import { ApiError, ErrorCode, type Id, type PageResult } from '@/types/api';
@@ -70,6 +71,9 @@ export function MessagesPage() {
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [pendingDeleteMsg, setPendingDeleteMsg] = useState<MessageView | null>(
+    null,
+  );
+  const [pendingReportMsg, setPendingReportMsg] = useState<MessageView | null>(
     null,
   );
   const [pendingHideConv, setPendingHideConv] =
@@ -586,6 +590,7 @@ export function MessagesPage() {
                       recalling={recallMutation.isPending}
                       onRecall={(m) => recallMutation.mutate(m.id)}
                       onDelete={(m) => setPendingDeleteMsg(m)}
+                      onReport={(m) => setPendingReportMsg(m)}
                     />
                   ))
                 )}
@@ -728,6 +733,13 @@ export function MessagesPage() {
           </div>,
           document.body,
         )}
+      <ReportModal
+        open={Boolean(pendingReportMsg)}
+        targetType="MESSAGE"
+        targetId={pendingReportMsg?.id ?? ''}
+        targetLabel={pendingReportMsg?.content.slice(0, 80)}
+        onClose={() => setPendingReportMsg(null)}
+      />
     </div>
   );
 }

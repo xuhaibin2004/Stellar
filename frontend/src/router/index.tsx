@@ -138,6 +138,51 @@ const LeaderboardPage = lazy(() =>
     default: m.LeaderboardPage,
   })),
 );
+const AccountSecurityPage = lazy(() =>
+  import('@/pages/account/AccountSecurityPage').then((m) => ({
+    default: m.AccountSecurityPage,
+  })),
+);
+const EmailConfirmPage = lazy(() =>
+  import('@/pages/account/EmailConfirmPage').then((m) => ({
+    default: m.EmailConfirmPage,
+  })),
+);
+const AccountDeleteConfirmPage = lazy(() =>
+  import('@/pages/account/AccountDeleteConfirmPage').then((m) => ({
+    default: m.AccountDeleteConfirmPage,
+  })),
+);
+const EmailPreferencesPage = lazy(() =>
+  import('@/pages/email/EmailPreferencesPage').then((m) => ({
+    default: m.EmailPreferencesPage,
+  })),
+);
+const UnsubscribePage = lazy(() =>
+  import('@/pages/email/UnsubscribePage').then((m) => ({
+    default: m.UnsubscribePage,
+  })),
+);
+const MyReportsPage = lazy(() =>
+  import('@/pages/report/MyReportsPage').then((m) => ({
+    default: m.MyReportsPage,
+  })),
+);
+const MyAppealsPage = lazy(() =>
+  import('@/pages/appeal/MyAppealsPage').then((m) => ({
+    default: m.MyAppealsPage,
+  })),
+);
+const AppealDetailPage = lazy(() =>
+  import('@/pages/appeal/AppealDetailPage').then((m) => ({
+    default: m.AppealDetailPage,
+  })),
+);
+const BanAppealPage = lazy(() =>
+  import('@/pages/appeal/BanAppealPage').then((m) => ({
+    default: m.BanAppealPage,
+  })),
+);
 const NotFoundPage = lazy(() =>
   import('@/pages/NotFoundPage').then((m) => ({ default: m.NotFoundPage })),
 );
@@ -186,8 +231,19 @@ export const router = createBrowserRouter([
         element: lazyPage(<AnnouncementDetailPage />),
       },
 
-      // ===== 后端邮件链接落地页（游客可访问，不套 GuestGuard） =====
+      // ===== 后端邮件链接落地页 & 匿名入口（游客可访问，不套 Guard） =====
       { path: '/reset-password', element: lazyPage(<ResetPasswordPage />) },
+      { path: '/account/confirm', element: lazyPage(<EmailConfirmPage />) },
+      {
+        path: '/account/delete-confirm',
+        element: lazyPage(<AccountDeleteConfirmPage />),
+      },
+      { path: '/unsubscribe', element: lazyPage(<UnsubscribePage />) },
+      { path: '/appeals/ban', element: lazyPage(<BanAppealPage />) },
+      {
+        path: '/oauth/github/callback',
+        element: lazyPage(<OAuthCallbackPage />),
+      },
 
       // ===== 游客专属 =====
       {
@@ -218,8 +274,16 @@ export const router = createBrowserRouter([
             element: lazyPage(<ProfileSettingsPage />),
           },
           {
+            path: '/settings/account',
+            element: lazyPage(<AccountSecurityPage />),
+          },
+          {
             path: '/settings/notifications',
             element: lazyPage(<NotificationSettingsPage />),
+          },
+          {
+            path: '/settings/email',
+            element: lazyPage(<EmailPreferencesPage />),
           },
           {
             path: '/settings/blocks',
@@ -240,84 +304,13 @@ export const router = createBrowserRouter([
             path: '/messages/:conversationId',
             element: lazyPage(<MessagesPage />),
           },
+          { path: '/reports/mine', element: lazyPage(<MyReportsPage />) },
+          { path: '/appeals/mine', element: lazyPage(<MyAppealsPage />) },
+          { path: '/appeals/:id', element: lazyPage(<AppealDetailPage />) },
         ],
       },
 
-      // ===== Phase 3/4 占位落地页（路径写死，必须注册避免白屏） =====
-      {
-        path: '/oauth/github/callback',
-        element: lazyPage(<OAuthCallbackPage />),
-      },
-      {
-        path: '/reports/mine',
-        element: (
-          <ComingSoonPlaceholder
-            title="我的举报"
-            phase="Phase 3"
-            description="内容举报与处理记录将在第三阶段开放。"
-          />
-        ),
-      },
-      {
-        path: '/appeals/mine',
-        element: (
-          <ComingSoonPlaceholder
-            title="我的申诉"
-            phase="Phase 3"
-            description="内容举报与用户申诉将在第三阶段开放。"
-          />
-        ),
-      },
-      {
-        path: '/settings/account',
-        element: (
-          <ComingSoonPlaceholder
-            title="账号安全"
-            phase="Phase 3"
-            description="2FA 开关、多设备会话与登录历史将在第三阶段开放。"
-          />
-        ),
-      },
-      {
-        path: '/settings/email',
-        element: (
-          <ComingSoonPlaceholder
-            title="邮件偏好"
-            phase="Phase 3"
-            description="邮件通知偏好与退订设置将在第三阶段开放。"
-          />
-        ),
-      },
-      {
-        path: '/account/confirm',
-        element: (
-          <ComingSoonPlaceholder
-            title="邮箱确认"
-            phase="Phase 3"
-            description="邮箱验证与换绑确认将在第三阶段开放。"
-          />
-        ),
-      },
-      {
-        path: '/account/delete-confirm',
-        element: (
-          <ComingSoonPlaceholder
-            title="账号注销确认"
-            phase="Phase 3"
-            description="数据导出与冷静期注销将在第三阶段开放。"
-          />
-        ),
-      },
-      {
-        path: '/unsubscribe',
-        element: (
-          <ComingSoonPlaceholder
-            title="邮件退订"
-            phase="Phase 3"
-            description="邮件退订将在第三阶段开放。"
-          />
-        ),
-      },
+      // ===== Phase 4 占位落地页 =====
       {
         path: '/admin',
         element: (

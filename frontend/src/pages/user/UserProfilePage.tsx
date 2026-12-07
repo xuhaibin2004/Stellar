@@ -11,6 +11,7 @@ import {
   Award,
   Calendar,
   ExternalLink,
+  Flag,
   Mail,
   MoreHorizontal,
   Settings,
@@ -35,6 +36,7 @@ import { FollowButton } from '@/components/social/FollowButton';
 import { BlockUserButton } from '@/components/social/BlockUserButton';
 import { BadgeGrid } from '@/components/social/BadgeGrid';
 import { StartMessageModal } from '@/components/message/StartMessageModal';
+import { ReportModal } from '@/components/report/ReportModal';
 import { useAuthStore } from '@/stores/authStore';
 import { formatDate, formatDateTime } from '@/utils/format';
 import { cn } from '@/utils/cn';
@@ -77,6 +79,7 @@ export function UserProfilePage() {
 
   const [page, setPage] = useState(1);
   const [messageModalOpen, setMessageModalOpen] = useState(false);
+  const [reportModalOpen, setReportModalOpen] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const moreMenuRef = useRef<HTMLDivElement | null>(null);
 
@@ -295,6 +298,17 @@ export function UserProfilePage() {
                       !moreMenuOpen && 'hidden',
                     )}
                   >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        setReportModalOpen(true);
+                      }}
+                      className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-slate-700 hover:bg-slate-50 dark:text-slate-200 dark:hover:bg-slate-800"
+                    >
+                      <Flag className="h-4 w-4 text-slate-400" />
+                      举报用户
+                    </button>
                     <BlockUserButton
                       userId={user.id}
                       nickname={user.nickname}
@@ -654,6 +668,15 @@ export function UserProfilePage() {
           avatarUrl: user.avatarUrl,
         }}
         onClose={() => setMessageModalOpen(false)}
+      />
+
+      {/* 举报用户弹窗 */}
+      <ReportModal
+        open={reportModalOpen}
+        targetType="USER"
+        targetId={user.id}
+        targetLabel={`${user.nickname} (@${user.username})`}
+        onClose={() => setReportModalOpen(false)}
       />
     </div>
   );

@@ -1,4 +1,4 @@
-import { RotateCcw, Trash2 } from 'lucide-react';
+import { Flag, RotateCcw, Trash2 } from 'lucide-react';
 import { Avatar } from '@/components/content/PostCard';
 import type { MessagePeerBrief, MessageView } from '@/types/message';
 import { formatDateTime } from '@/utils/format';
@@ -22,7 +22,7 @@ export function isMessageRecallable(
   return nowMs - createdMs < RECALL_WINDOW_MS;
 }
 
-/** 单条私信气泡：支持已撤回/已删除占位、120 秒撤回、单向删除。 */
+/** 单条私信气泡：支持已撤回/已删除占位、120 秒撤回、单向删除、举报对方消息。 */
 export function MessageBubble({
   message,
   isOwn,
@@ -30,6 +30,7 @@ export function MessageBubble({
   nowMs,
   onRecall,
   onDelete,
+  onReport,
   recalling = false,
 }: {
   message: MessageView;
@@ -38,6 +39,7 @@ export function MessageBubble({
   nowMs: number;
   onRecall: (message: MessageView) => void;
   onDelete: (message: MessageView) => void;
+  onReport?: (message: MessageView) => void;
   recalling?: boolean;
 }) {
   const recalled = message.isRecalled || message.status === 'RECALLED';
@@ -121,6 +123,17 @@ export function MessageBubble({
               >
                 <RotateCcw className="h-3 w-3" />
                 撤回
+              </button>
+            )}
+            {!isOwn && onReport && (
+              <button
+                type="button"
+                onClick={() => onReport(message)}
+                aria-label="举报"
+                className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-slate-500 hover:bg-rose-50 hover:text-rose-600 dark:text-slate-400 dark:hover:bg-rose-950/40 dark:hover:text-rose-400"
+              >
+                <Flag className="h-3 w-3" />
+                举报
               </button>
             )}
             <button

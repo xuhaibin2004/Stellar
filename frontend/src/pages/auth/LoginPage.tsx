@@ -5,8 +5,9 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { useMutation } from '@tanstack/react-query';
 import { QRCodeSVG } from 'qrcode.react';
-import { AlertCircle, Check, Copy, Download, KeyRound, Loader2, ShieldCheck } from 'lucide-react';
+import { KeyRound, Loader2, ShieldCheck } from 'lucide-react';
 import { enableTwoFactorEnroll, login, setupTwoFactorEnroll, verifyTwoFactor } from '@/api/auth';
+import { RecoveryCodesModal } from '@/components/account/RecoveryCodesModal';
 import type { LoginResponse } from '@/types/auth';
 import { useAuthStore } from '@/stores/authStore';
 import { type ApiError, ErrorCode } from '@/types/api';
@@ -28,123 +29,6 @@ type Stage =
   | { kind: 'enroll'; challengeToken: string }
   | { kind: 'recoveryCodes'; codes: string[]; remaining: number | null };
 
-/** 一次性恢复码保存弹窗：不可误触关闭。 */
-function RecoveryCodesModal({
-  codes,
-  onDone,
-}: {
-  codes: string[];
-  onDone: () => void;
-}) {
-  const [acknowledged, setAcknowledged] = useState(false);
-  const [copied, setCopied] = useState(false);
-
-  const copyAll = async () => {
-    try {
-      await navigator.clipboard.writeText(codes.join('\n'));
-      setCopied(true);
-      toast.success('恢复码已复制');
-      window.setTimeout(() => setCopied(false), 2000);
-    } catch {
-      toast.error('复制失败，请手动选择复制');
-    }
-  };
-
-  const download = () => {
-    const blob = new Blob(
-      [
-        `New Stellar（繁星阁）两步验证恢复码\n生成时间：${new Date().toLocaleString('zh-CN')}\n\n${codes.join('\n')}\n\n请妥善保管，每个恢复码仅可使用一次。\n`,
-      ],
-      { type: 'text/plain;charset=utf-8' },
-    );
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = 'new-stellar-recovery-codes.txt';
-    link.click();
-    URL.revokeObjectURL(url);
-  };
-
-  return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/70 p-4 backdrop-blur-xs"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="recovery-title"
-    >
-      <div className="flex max-h-[90vh] w-full max-w-lg flex-col rounded-xl border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-900">
-        <div className="border-b border-slate-200 p-5 dark:border-slate-800">
-          <div className="flex items-center gap-2 text-amber-600 dark:text-amber-400">
-            <AlertCircle className="h-5 w-5" />
-            <h2
-              id="recovery-title"
-              className="text-base font-semibold text-slate-900 dark:text-slate-100"
-            >
-              请立即保存恢复码
-            </h2>
-          </div>
-          <p className="mt-2 text-sm text-slate-600 dark:text-slate-300">
-            这 10 个恢复码<strong>仅此一次显示</strong>，关闭后无法再次查看。
-            当验证器不可用时可用它登录，每个恢复码只能使用一次。
-          </p>
-        </div>
-
-        <div className="min-h-0 flex-1 overflow-y-auto p-5">
-          <div className="grid grid-cols-2 gap-2 rounded-lg bg-slate-50 p-3 font-mono text-sm dark:bg-slate-800">
-            {codes.map((code) => (
-              <div
-                key={code}
-                className="rounded bg-white px-2 py-1.5 text-center text-slate-800 select-all dark:bg-slate-900 dark:text-slate-200"
-              >
-                {code}
-              </div>
-            ))}
-          </div>
-
-          <div className="mt-4 flex gap-2">
-            <button
-              type="button"
-              onClick={copyAll}
-              className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-600 dark:text-slate-200 dark:hover:bg-slate-800"
-            >
-              {copied ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
-              {copied ? '已复制' : '一键复制'}
-            </button>
-            <button
-              type="button"
-              onClick={download}
-              className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-600 dark:text-slate-200 dark:hover:bg-slate-800"
-            >
-              <Download className="h-4 w-4" />
-              下载 .txt
-            </button>
-          </div>
-        </div>
-
-        <div className="border-t border-slate-200 p-5 dark:border-slate-800">
-          <label className="flex cursor-pointer items-start gap-2 text-sm text-slate-700 dark:text-slate-200">
-            <input
-              type="checkbox"
-              checked={acknowledged}
-              onChange={(event) => setAcknowledged(event.target.checked)}
-              className="mt-0.5 rounded border-slate-300"
-            />
-            <span>我已安全保存恢复码（关闭后无法再次查看）</span>
-          </label>
-          <button
-            type="button"
-            onClick={onDone}
-            disabled={!acknowledged}
-            className="mt-4 w-full rounded-lg bg-brand-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-brand-700 disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            完成并进入首页
-          </button>
-        </div>
-      </div>
-    </div>
-  );
-}
-
 /**
  * 登录页：账号密码 + 2FA 挑战 + 强制 2FA 注册三态状态机。
  *
@@ -157,6 +41,7 @@ export function LoginPage() {
   const [searchParams] = useSearchParams();
   const setSession = useAuthStore((state) => state.setSession);
   const [stage, setStage] = useState<Stage>({ kind: 'credentials' });
+  const [banNotice, setBanNotice] = useState<string | null>(null);
 
   const redirectParam = searchParams.get('redirect');
   const redirect =
@@ -204,7 +89,10 @@ export function LoginPage() {
   };
 
   const loginMutation = useMutation({
-    mutationFn: (values: LoginFormValues) => login(values),
+    mutationFn: (values: LoginFormValues) => {
+      setBanNotice(null);
+      return login(values);
+    },
     onSuccess: handleLoginResponse,
     onError: (error: ApiError) => {
       // 字段级错误标红
@@ -218,6 +106,7 @@ export function LoginPage() {
       }
       // 封禁提示：引导申诉
       if (error.code === ErrorCode.ACCOUNT_DISABLED) {
+        setBanNotice(error.message || '账号已被禁用或封禁');
         toast.error('账号已被禁用或封禁，如有异议可前往申诉');
         return;
       }
@@ -545,6 +434,21 @@ export function LoginPage() {
             {loginMutation.isPending ? '登录中…' : '登录'}
           </button>
         </form>
+
+        {banNotice && (
+          <div
+            role="alert"
+            className="mt-4 rounded-lg border border-rose-200 bg-rose-50 p-3.5 text-sm text-rose-700 dark:border-rose-900/50 dark:bg-rose-950/30 dark:text-rose-300"
+          >
+            <p className="font-medium">{banNotice}</p>
+            <Link
+              to="/appeals/ban"
+              className="mt-1.5 inline-flex items-center font-medium text-rose-800 underline hover:text-rose-900 dark:text-rose-200"
+            >
+              账号被封禁？前往提交封禁申诉 →
+            </Link>
+          </div>
+        )}
 
         <p className="mt-5 text-center text-sm text-slate-500 dark:text-slate-400">
           还没有账号？

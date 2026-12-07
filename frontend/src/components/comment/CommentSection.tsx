@@ -1,13 +1,15 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Lock, MessageSquare, Reply, Trash2 } from 'lucide-react';
+import { Flag, Lock, MessageSquare, Reply, Trash2 } from 'lucide-react';
 import { createCommentApi, type CommentApi } from '@/api/comment';
 import type { CommentSort, CommentTargetType, CommentView } from '@/types/content';
+import type { ReportTargetType } from '@/types/report';
 import { useAuthStore } from '@/stores/authStore';
 import { VoteControl } from '@/components/content/VoteControl';
 import { Avatar } from '@/components/content/PostCard';
 import { ConfirmDialog } from '@/components/common/ConfirmDialog';
+import { ReportModal } from '@/components/report/ReportModal';
 import { EmptyState } from '@/components/common/EmptyState';
 import { ListSkeleton } from '@/components/common/LoadingSkeleton';
 import { formatRelative } from '@/utils/format';
@@ -77,9 +79,16 @@ function CommentComposer({
   );
 }
 
+const COMMENT_REPORT_TARGET: Record<CommentTargetType, ReportTargetType> = {
+  post: 'COMMENT',
+  question: 'QUESTION_COMMENT',
+  answer: 'ANSWER_COMMENT',
+};
+
 /** 单条评论（递归渲染楼中楼）。 */
 function CommentItem({
   comment,
+  targetType,
   api,
   targetKey,
   locked,
@@ -87,6 +96,7 @@ function CommentItem({
   highlightId,
 }: {
   comment: CommentView;
+  targetType: CommentTargetType;
   api: CommentApi;
   targetKey: readonly unknown[];
   locked: boolean;
@@ -98,6 +108,7 @@ function CommentItem({
   const isLoggedIn = Boolean(useAuthStore((state) => state.accessToken));
   const [replyOpen, setReplyOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
+  const [reportOpen, setReportOpen] = useState(false);
   const [repliesExpanded, setRepliesExpanded] = useState(false);
   const [extraReplies, setExtraReplies] = useState<CommentView[]>([]);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -246,6 +257,17 @@ function CommentItem({
               </button>
             )}
 
+            {isLoggedIn && !isAuthor && (
+              <button
+                type="button"
+                onClick={() => setReportOpen(true)}
+                className="inline-flex items-center gap-1 text-xs text-slate-400 hover:text-rose-600"
+              >
+                <Flag className="h-3.5 w-3.5" />
+                举报
+              </button>
+            )}
+
             {isAuthor && (
               <button
                 type="button"
@@ -278,6 +300,7 @@ function CommentItem({
                 <CommentItem
                   key={reply.id}
                   comment={reply}
+                  targetType={targetType}
                   api={api}
                   targetKey={targetKey}
                   locked={locked}
@@ -313,6 +336,14 @@ function CommentItem({
         loading={remove.isPending}
         onConfirm={() => remove.mutate()}
         onCancel={() => setDeleteOpen(false)}
+      />
+
+      <ReportModal
+        open={reportOpen}
+        targetType={COMMENT_REPORT_TARGET[targetType]}
+        targetId={comment.id}
+        targetLabel={comment.content.slice(0, 80)}
+        onClose={() => setReportOpen(false)}
       />
     </div>
   );
@@ -435,6 +466,7 @@ export function CommentSection({
             <CommentItem
               key={comment.id}
               comment={comment}
+              targetType={targetType}
               api={api}
               targetKey={targetKey}
               locked={locked}
