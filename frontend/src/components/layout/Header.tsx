@@ -1,23 +1,31 @@
 import { Link, NavLink, useNavigate } from 'react-router-dom';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
+  Award,
   Bell,
   Bookmark,
+  ChevronDown,
+  FileText,
   LogOut,
   Menu,
   Moon,
   PenSquare,
   Settings,
+  ShieldBan,
   Sparkles,
   Sun,
+  Trophy,
   User as UserIcon,
   X,
 } from 'lucide-react';
 import { useAuthStore } from '@/stores/authStore';
+import { useRealtimeStore } from '@/stores/realtimeStore';
 import { useThemeStore, type ThemeMode } from '@/stores/themeStore';
 import { logout as logoutApi } from '@/api/auth';
 import { resolveAssetUrl } from '@/utils/asset';
 import { SearchBarWithSuggest } from './SearchBarWithSuggest';
+import { NotificationBell } from '@/components/notification/NotificationBell';
+import { MessageIconBadge } from '@/components/message/MessageIconBadge';
 import { cn } from '@/utils/cn';
 import { toast } from 'sonner';
 
@@ -34,8 +42,31 @@ export function Header() {
   const { user, accessToken, refreshToken, clear } = useAuthStore();
   const { mode, setMode } = useThemeStore();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const userMenuRef = useRef<HTMLDivElement | null>(null);
 
   const isLoggedIn = Boolean(accessToken);
+
+  useEffect(() => {
+    if (!userMenuOpen) return;
+    const handleClickOutside = (e: MouseEvent) => {
+      if (
+        userMenuRef.current &&
+        !userMenuRef.current.contains(e.target as Node)
+      ) {
+        setUserMenuOpen(false);
+      }
+    };
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setUserMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    window.addEventListener('keydown', handleKey);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      window.removeEventListener('keydown', handleKey);
+    };
+  }, [userMenuOpen]);
 
   const handleLogout = async () => {
     try {
@@ -44,6 +75,7 @@ export function Header() {
       // 登出失败也要清本地态，避免卡在「已登录但服务端会话已失效」
     } finally {
       clear();
+      useRealtimeStore.getState().reset();
       toast.success('已退出登录');
       navigate('/');
     }
@@ -86,6 +118,12 @@ export function Header() {
           <NavLink to="/tags" className={navLinkClass}>
             标签
           </NavLink>
+          <NavLink to="/leaderboard" className={navLinkClass}>
+            排行榜
+          </NavLink>
+          <NavLink to="/badges" className={navLinkClass}>
+            徽章
+          </NavLink>
           <NavLink to="/announcements" className={navLinkClass}>
             公告
           </NavLink>
@@ -121,14 +159,8 @@ export function Header() {
                 <PenSquare className="h-4 w-4" />
                 发帖
               </Link>
-              <Link
-                to="/notifications"
-                aria-label="通知"
-                title="通知"
-                className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-slate-800"
-              >
-                <Bell className="h-4 w-4" />
-              </Link>
+              <NotificationBell />
+              <MessageIconBadge />
               <Link
                 to="/me/content"
                 aria-label="我的收藏与创作"
@@ -137,23 +169,78 @@ export function Header() {
               >
                 <Bookmark className="h-4 w-4" />
               </Link>
-              <Link
-                to={`/users/${user.id}`}
-                className="flex items-center gap-2 rounded-lg p-1 hover:bg-slate-100 dark:hover:bg-slate-800"
-                title={user.nickname}
-              >
-                {user.avatarUrl ? (
-                  <img
-                    src={resolveAssetUrl(user.avatarUrl) ?? undefined}
-                    alt={user.nickname}
-                    className="h-7 w-7 rounded-full object-cover"
-                  />
-                ) : (
-                  <span className="flex h-7 w-7 items-center justify-center rounded-full bg-brand-100 text-xs font-semibold text-brand-700 dark:bg-brand-950 dark:text-brand-300">
-                    {user.nickname.slice(0, 1)}
-                  </span>
+              <div className="relative flex items-center" ref={userMenuRef}>
+                <Link
+                  to={`/users/${user.id}`}
+                  className="flex items-center gap-2 rounded-lg p-1 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  title={user.nickname}
+                >
+                  {user.avatarUrl ? (
+                    <img
+                      src={resolveAssetUrl(user.avatarUrl) ?? undefined}
+                      alt={user.nickname}
+                      className="h-7 w-7 rounded-full object-cover"
+                    />
+                  ) : (
+                    <span className="flex h-7 w-7 items-center justify-center rounded-full bg-brand-100 text-xs font-semibold text-brand-700 dark:bg-brand-950 dark:text-brand-300">
+                      {user.nickname.slice(0, 1)}
+                    </span>
+                  )}
+                </Link>
+                <button
+                  type="button"
+                  onClick={() => setUserMenuOpen((prev) => !prev)}
+                  aria-label="用户菜单"
+                  aria-expanded={userMenuOpen}
+                  className="hidden rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 sm:inline-flex dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                >
+                  <ChevronDown className="h-3.5 w-3.5" />
+                </button>
+                {userMenuOpen && (
+                  <div className="absolute top-full right-0 z-30 mt-1.5 w-44 overflow-hidden rounded-xl border border-slate-200 bg-white py-1 shadow-lg dark:border-slate-700 dark:bg-slate-900">
+                    <Link
+                      to={`/users/${user.id}`}
+                      onClick={() => setUserMenuOpen(false)}
+                      className="flex items-center gap-2 px-3 py-2 text-sm text-slate-700 hover:bg-slate-50 dark:text-slate-200 dark:hover:bg-slate-800"
+                    >
+                      <UserIcon className="h-4 w-4 text-slate-400" />
+                      个人主页
+                    </Link>
+                    <Link
+                      to="/notifications/digests"
+                      onClick={() => setUserMenuOpen(false)}
+                      className="flex items-center gap-2 px-3 py-2 text-sm text-slate-700 hover:bg-slate-50 dark:text-slate-200 dark:hover:bg-slate-800"
+                    >
+                      <FileText className="h-4 w-4 text-slate-400" />
+                      通知摘要
+                    </Link>
+                    <Link
+                      to="/settings/profile"
+                      onClick={() => setUserMenuOpen(false)}
+                      className="flex items-center gap-2 px-3 py-2 text-sm text-slate-700 hover:bg-slate-50 dark:text-slate-200 dark:hover:bg-slate-800"
+                    >
+                      <Settings className="h-4 w-4 text-slate-400" />
+                      资料设置
+                    </Link>
+                    <Link
+                      to="/settings/notifications"
+                      onClick={() => setUserMenuOpen(false)}
+                      className="flex items-center gap-2 px-3 py-2 text-sm text-slate-700 hover:bg-slate-50 dark:text-slate-200 dark:hover:bg-slate-800"
+                    >
+                      <Bell className="h-4 w-4 text-slate-400" />
+                      通知偏好
+                    </Link>
+                    <Link
+                      to="/settings/blocks"
+                      onClick={() => setUserMenuOpen(false)}
+                      className="flex items-center gap-2 px-3 py-2 text-sm text-slate-700 hover:bg-slate-50 dark:text-slate-200 dark:hover:bg-slate-800"
+                    >
+                      <ShieldBan className="h-4 w-4 text-slate-400" />
+                      屏蔽名单
+                    </Link>
+                  </div>
                 )}
-              </Link>
+              </div>
               <Link
                 to="/settings/profile"
                 aria-label="资料设置"
@@ -232,6 +319,26 @@ export function Header() {
               标签
             </NavLink>
             <NavLink
+              to="/leaderboard"
+              className={navLinkClass}
+              onClick={() => setMobileMenuOpen(false)}
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <Trophy className="h-4 w-4" />
+                排行榜
+              </span>
+            </NavLink>
+            <NavLink
+              to="/badges"
+              className={navLinkClass}
+              onClick={() => setMobileMenuOpen(false)}
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <Award className="h-4 w-4" />
+                徽章
+              </span>
+            </NavLink>
+            <NavLink
               to="/announcements"
               className={navLinkClass}
               onClick={() => setMobileMenuOpen(false)}
@@ -240,6 +347,20 @@ export function Header() {
             </NavLink>
             {isLoggedIn && (
               <>
+                <NavLink
+                  to="/notifications"
+                  className={navLinkClass}
+                  onClick={() => setMobileMenuOpen(false)}
+                >
+                  通知中心
+                </NavLink>
+                <NavLink
+                  to="/messages"
+                  className={navLinkClass}
+                  onClick={() => setMobileMenuOpen(false)}
+                >
+                  私信
+                </NavLink>
                 <NavLink
                   to="/posts/new"
                   className={navLinkClass}
@@ -269,6 +390,26 @@ export function Header() {
                   <span className="inline-flex items-center gap-1.5">
                     <UserIcon className="h-4 w-4" />
                     资料设置
+                  </span>
+                </NavLink>
+                <NavLink
+                  to="/settings/notifications"
+                  className={navLinkClass}
+                  onClick={() => setMobileMenuOpen(false)}
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    <Settings className="h-4 w-4" />
+                    通知偏好
+                  </span>
+                </NavLink>
+                <NavLink
+                  to="/settings/blocks"
+                  className={navLinkClass}
+                  onClick={() => setMobileMenuOpen(false)}
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    <ShieldBan className="h-4 w-4" />
+                    屏蔽名单
                   </span>
                 </NavLink>
               </>

@@ -5,6 +5,7 @@ import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { Loader2, Upload, X } from 'lucide-react';
+import { SettingsNavTabs } from '@/components/common/SettingsNavTabs';
 import { getMe, updateMe, uploadAvatar } from '@/api/user';
 import { MAX_AVATAR_SIZE } from '@/api/upload';
 import { useAuthStore } from '@/stores/authStore';
@@ -145,6 +146,8 @@ export function ProfileSettingsPage() {
       <h1 className="mb-4 text-xl font-semibold text-slate-900 dark:text-slate-100">
         个人资料设置
       </h1>
+
+      <SettingsNavTabs />
 
       <div className="space-y-6 rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
         {/* 头像 */}

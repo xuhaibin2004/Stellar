@@ -3,6 +3,7 @@ import { useEffect } from 'react';
 import { Header } from './Header';
 import { AnnouncementBanner } from './AnnouncementBanner';
 import { AnnouncementPopupModal } from './AnnouncementPopupModal';
+import { useRealtimeStream } from '@/realtime/useRealtimeStream';
 
 /** 路由切换时回到顶部。 */
 function ScrollToTop() {
@@ -15,8 +16,10 @@ function ScrollToTop() {
   return null;
 }
 
-/** 全局布局：顶栏 + 公告条 + 内容区 + 强制弹窗 + 页脚。 */
+/** 全局布局：顶栏 + 公告条 + 内容区 + 强制弹窗 + 页脚 + 全局 SSE。 */
 export function AppLayout() {
+  useRealtimeStream();
+
   return (
     <div className="flex min-h-full flex-col">
       <ScrollToTop />

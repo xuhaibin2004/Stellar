@@ -98,6 +98,46 @@ const MyContentPage = lazy(() =>
     default: m.MyContentPage,
   })),
 );
+const NotificationsPage = lazy(() =>
+  import('@/pages/notification/NotificationsPage').then((m) => ({
+    default: m.NotificationsPage,
+  })),
+);
+const NotificationSettingsPage = lazy(() =>
+  import('@/pages/notification/NotificationSettingsPage').then((m) => ({
+    default: m.NotificationSettingsPage,
+  })),
+);
+const DigestsPage = lazy(() =>
+  import('@/pages/notification/DigestsPage').then((m) => ({
+    default: m.DigestsPage,
+  })),
+);
+const DigestDetailPage = lazy(() =>
+  import('@/pages/notification/DigestDetailPage').then((m) => ({
+    default: m.DigestDetailPage,
+  })),
+);
+const MessagesPage = lazy(() =>
+  import('@/pages/message/MessagesPage').then((m) => ({
+    default: m.MessagesPage,
+  })),
+);
+const BlockedUsersPage = lazy(() =>
+  import('@/pages/user/BlockedUsersPage').then((m) => ({
+    default: m.BlockedUsersPage,
+  })),
+);
+const BadgesPage = lazy(() =>
+  import('@/pages/growth/BadgesPage').then((m) => ({
+    default: m.BadgesPage,
+  })),
+);
+const LeaderboardPage = lazy(() =>
+  import('@/pages/growth/LeaderboardPage').then((m) => ({
+    default: m.LeaderboardPage,
+  })),
+);
 const NotFoundPage = lazy(() =>
   import('@/pages/NotFoundPage').then((m) => ({ default: m.NotFoundPage })),
 );
@@ -138,6 +178,8 @@ export const router = createBrowserRouter([
       { path: '/questions', element: lazyPage(<QuestionListPage />) },
       { path: '/questions/:id', element: lazyPage(<QuestionDetailPage />) },
       { path: '/users/:id', element: lazyPage(<UserProfilePage />) },
+      { path: '/badges', element: lazyPage(<BadgesPage />) },
+      { path: '/leaderboard', element: lazyPage(<LeaderboardPage />) },
       { path: '/announcements', element: lazyPage(<AnnouncementListPage />) },
       {
         path: '/announcements/:id',
@@ -175,32 +217,44 @@ export const router = createBrowserRouter([
             path: '/settings/profile',
             element: lazyPage(<ProfileSettingsPage />),
           },
+          {
+            path: '/settings/notifications',
+            element: lazyPage(<NotificationSettingsPage />),
+          },
+          {
+            path: '/settings/blocks',
+            element: lazyPage(<BlockedUsersPage />),
+          },
           { path: '/me/content', element: lazyPage(<MyContentPage />) },
+          { path: '/notifications', element: lazyPage(<NotificationsPage />) },
+          {
+            path: '/notifications/digests',
+            element: lazyPage(<DigestsPage />),
+          },
+          {
+            path: '/notifications/digests/:id',
+            element: lazyPage(<DigestDetailPage />),
+          },
+          { path: '/messages', element: lazyPage(<MessagesPage />) },
+          {
+            path: '/messages/:conversationId',
+            element: lazyPage(<MessagesPage />),
+          },
         ],
       },
 
-      // ===== Phase 2/3/4 占位落地页（路径写死，必须注册避免白屏） =====
+      // ===== Phase 3/4 占位落地页（路径写死，必须注册避免白屏） =====
       {
         path: '/oauth/github/callback',
         element: lazyPage(<OAuthCallbackPage />),
       },
       {
-        path: '/notifications',
+        path: '/reports/mine',
         element: (
           <ComingSoonPlaceholder
-            title="通知中心"
-            phase="Phase 2"
-            description="站内通知与 SSE 实时推送将在第二阶段开放。"
-          />
-        ),
-      },
-      {
-        path: '/messages',
-        element: (
-          <ComingSoonPlaceholder
-            title="私信"
-            phase="Phase 2"
-            description="1v1 私信会话将在第二阶段开放。"
+            title="我的举报"
+            phase="Phase 3"
+            description="内容举报与处理记录将在第三阶段开放。"
           />
         ),
       },

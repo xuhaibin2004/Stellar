@@ -158,6 +158,19 @@ function singleFlightRefresh(tokenUsed?: string): Promise<string> {
   return refreshPromise;
 }
 
+/** 供外部模块（如 SSE 流重连）复用的单飞刷新入口。 */
+export function ensureFreshAccessToken(tokenUsed?: string): Promise<string> {
+  return singleFlightRefresh(tokenUsed);
+}
+
+/** 触发全局登录态失效回调；若宿主已注入回调则返回 true。 */
+export function triggerSessionExpired(error?: ApiError): boolean {
+  if (!hooks.onSessionExpired) return false;
+  hooks.onSessionExpired();
+  if (error) hooks.onError?.(error);
+  return true;
+}
+
 /** 仅供测试使用：重置单飞状态。 */
 export function __resetRefreshState(): void {
   refreshPromise = null;

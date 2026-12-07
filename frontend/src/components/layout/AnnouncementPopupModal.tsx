@@ -17,7 +17,13 @@ import { toast } from 'sonner';
 export function AnnouncementPopupModal() {
   const accessToken = useAuthStore((state) => state.accessToken);
   const queryClient = useQueryClient();
-  const [index, setIndex] = useState(0);
+  const [dismissedIds, setDismissedIds] = useState<Set<string>>(() => new Set());
+
+  useEffect(() => {
+    if (!accessToken) {
+      setDismissedIds(new Set());
+    }
+  }, [accessToken]);
 
   const { data } = useQuery({
     queryKey: ['announcements-pending-popups'],
@@ -30,9 +36,13 @@ export function AnnouncementPopupModal() {
 
   const acknowledge = useMutation({
     mutationFn: (id: string) => acknowledgeAnnouncement(id),
-    onSuccess: () => {
-      // 推进到下一条；全部确认完后使缓存失效
-      setIndex((prev) => prev + 1);
+    onSuccess: (_data, id) => {
+      // 先本地隐藏已确认公告，确保多条确认与 SSE 新广播不丢帧
+      setDismissedIds((prev) => {
+        const next = new Set(prev);
+        next.add(id);
+        return next;
+      });
       void queryClient.invalidateQueries({
         queryKey: ['announcements-pending-popups'],
       });
@@ -42,8 +52,8 @@ export function AnnouncementPopupModal() {
     },
   });
 
-  const list = data ?? [];
-  const current = list[index];
+  const visibleList = (data ?? []).filter((item) => !dismissedIds.has(item.id));
+  const current = visibleList[0];
 
   // 弹窗打开时锁定背景滚动
   useEffect(() => {
@@ -79,7 +89,7 @@ export function AnnouncementPopupModal() {
             </h2>
             <p className="mt-1 text-xs text-slate-400">
               发布于 {formatDateTime(current.publishedAt)}
-              {list.length > 1 && ` · 第 ${index + 1} / ${list.length} 条`}
+              {visibleList.length > 1 && ` · 待确认 ${visibleList.length} 条`}
             </p>
           </div>
         </div>
